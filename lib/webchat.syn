@@ -7,6 +7,7 @@ use "./agents.syn" as agents
 use "./session.syn" as session
 use "./approvals.syn" as approvals
 use "./permission.syn" as permission
+use "./tools/todo.syn" as todo
 
 export task enqueue(sid, item)
     when not session.valid_id(sid)
@@ -72,13 +73,12 @@ task deliver(sobre, hooks)
             give nothing
         give {"messages": msgs, "stop": halt}
     task final_inbox(step, tag)
-        let deadline be now() + 900
         while true
             let incoming be inbox(step, tag)
             when incoming != nothing
                 give incoming
             let children be where(agents.list_children(), (c) => get(c, "parent", "") == sid and c["status"] == "running" and not c["delivered"])
-            when length(children) == 0 or now() >= deadline
+            when length(children) == 0
                 give inbox(step, tag)
             sleep(0.25)
     set opts to loop.with_final_inbox(loop.with_inbox(opts, inbox, ""))
@@ -109,7 +109,25 @@ task deliver(sobre, hooks)
         call(hooks["on_start"], {"info": {"session": sid, "agent": ctx["agent"], "thread": o["thread"], "mode": o["mode"], "provider": cfg["provider"], "model": cfg["model"], "has_key": cfg["has_key"]}})
         when o["note"] != ""
             call(cb, {"kind": "inbox", "data": o["note"], "tag": ""})
-        when starts_with(trim(sobre["text"]), "!")
+        when contains(["/compact", "/comprimir"], lower(trim(sobre["text"])))
+            let before be loop.estimate_tokens(msgs)
+            call(cb, {"kind": "compact", "data": {"before": before}, "tag": ""})
+            task account(consumed)
+                set usage to consumed
+                call(cb, {"kind": "usage", "data": {"step": 0, "usage": consumed, "total": consumed, "phase": "compact"}, "tag": ""})
+            set msgs to loop.compact(cfg, msgs, 6, account)
+            let after be loop.estimate_tokens(msgs)
+            let td be todo.active_text()
+            when td != ""
+                set msgs to append(msgs, {"role": "user", "content": td})
+            let note be when after < before then "Contexto comprimido: ~" + text(after) + " tokens (antes: ~" + text(before) + "). Se conservan los mensajes recientes y las tareas pendientes." otherwise "El contexto no se redujo (~" + text(after) + " tokens). Se conservaron todos los mensajes."
+            set msgs to append(msgs, {"role": "assistant", "content": note, "tool_calls": []})
+            call(cb, {"kind": "assistant", "data": note, "tag": ""})
+            runtime.save(o, msgs)
+            set result to {"text": note, "stopped": "compacted"}
+            when mailbox.release(k)
+                set running to false
+        otherwise when starts_with(trim(sobre["text"]), "!")
             -- El comando lo escribió el usuario: misma autorización explícita que la puerta web original.
             let cmd be trim(slice(trim(sobre["text"]), 1, length(trim(sobre["text"]))))
             let tc be {"id": "user", "name": "bash", "args": {"command": cmd}}

@@ -242,7 +242,7 @@ export task parent_inbox(step, tag, parent = nothing)
     give nothing
 
 -- El padre web puede terminar su trabajo independiente antes que sus hijos. El harness espera aquí,
--- sin llamadas al modelo, y entrega cada informe en el mismo turno y bajo su presupuesto original.
+-- sin llamadas al modelo. timeout=0 espera hasta la finalización; el loop gestiona los tramos de integración.
 export task wait_parent_inbox(step, tag, parent, timeout)
     require time
     require file(".lampson")
@@ -253,7 +253,7 @@ export task wait_parent_inbox(step, tag, parent, timeout)
         when inbox != nothing
             give inbox
         let pending be where(list_children(), (c) => get(c, "parent", "") == parent and c["status"] == "running" and not c["delivered"])
-        when length(pending) == 0 or now() >= deadline
+        when length(pending) == 0 or (timeout > 0 and now() >= deadline)
             -- Puede haber terminado entre las dos lecturas: recogerlo antes de cerrar el turno.
             give parent_inbox(step, tag, parent)
         sleep(0.25)

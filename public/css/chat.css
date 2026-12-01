@@ -90,3 +90,11 @@
 .msg.wsoff a:hover{text-decoration:underline}
 .msg.wsoff .wsst{color:var(--ink-3);font-family:var(--mono);font-size:12px;margin-left:.6em}
 .msg.wson{border-left:4px solid var(--ok, #8fc28f);padding-left:12px}
+/* Command palette anchored above the composer, without covering the input. */
+.composer { position:relative; }
+.chat-commands { position:absolute; bottom:calc(100% + 8px); left:0; right:0; z-index:30; max-height:320px; overflow:auto; padding:6px; background:var(--paper-2); border:1px solid var(--rule-2); border-radius:8px; box-shadow:0 8px 24px #0003; }
+.chat-commands[hidden] { display:none; }
+.chat-commands button { display:flex; align-items:baseline; gap:14px; width:100%; text-align:left; padding:10px 12px; border:0; border-radius:4px; background:transparent; color:var(--ink); }
+.chat-commands button[aria-selected="true"], .chat-commands button:hover { background:var(--accent-bg); }
+.chat-commands strong { min-width:100px; font:500 12px var(--mono); }
+.chat-commands span { font:400 14px/1.4 var(--serif); color:var(--ink-2); }

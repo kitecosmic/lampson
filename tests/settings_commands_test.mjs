@@ -1,0 +1,84 @@
+// PLAYWRIGHT_MODULE_PATH points to an optional external Playwright installation.
+import { createRequire } from 'node:module';
+import { readFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import assert from 'node:assert/strict';
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH || 'playwright');
+const root = join(dirname(dirname(fileURLToPath(import.meta.url))), 'public');
+const artifacts = mkdtempSync(join(tmpdir(), 'lampson-settings-ui-'));
+const browser = await chromium.launch({ channel: 'chrome', headless: true });
+let checks = 0;
+const check = (value, message) => { assert.ok(value, message); checks++; };
+try {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 850 } });
+  const errors = []; page.on('pageerror', e => errors.push(e.message));
+  const values = { compact_at: '', context_window: '', computer_grant_profile: '0' };
+  await page.route('http://lampson.test/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<meta charset="utf-8"><button id="cfgBtn">Configuración</button><button id="model">Modelo</button><div id="log"></div><form id="f" style="position:absolute;bottom:20px;width:90%"><div class="composer"><div id="chatCommands" class="chat-commands" hidden></div><textarea id="in" aria-controls="chatCommands"></textarea><button id="stop" type="button">Detener</button></div></form>' });
+    if (path === '/api/settings/values') {
+      if (route.request().method() === 'POST') Object.assign(values, route.request().postDataJSON());
+      return route.fulfill({ json: { ok: true, values, context: { threshold: Math.min(Number(values.compact_at || 841808), 841808), detected_window: 1000000, detected_limit: 1000000, output_tokens: 8192, source: 'api', model: 'context-large' } } });
+    }
+    if (path === '/api/computer') return route.fulfill({ json: { status: {} } });
+    return route.fulfill({ path: join(root, path), contentType: path.endsWith('.css') ? 'text/css' : 'text/javascript' });
+  });
+  await page.goto('http://lampson.test/');
+  for (const file of ['css/tokens.css', 'css/panel.css', 'css/chat.css']) await page.addStyleTag({ url: 'http://lampson.test/' + file });
+  for (const file of ['js/core.js', 'js/panel.js', 'js/config.js']) await page.addScriptTag({ url: 'http://lampson.test/' + file });
+  await page.evaluate(() => {
+    session = 'test'; window.sent = []; window.newCalls = 0;
+    window.send = (...args) => sent.push(args);
+    window.newConversation = () => newCalls++;
+    window.loadSched = window.loadApprovals = () => {};
+    window.add = (kind, text) => { const el = document.createElement('div'); el.innerHTML = text; document.querySelector('#log').append(el); return el; };
+    window.api = async (url, body) => ({ ok: true, data: await (await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json() });
+  });
+  await page.addScriptTag({ url: 'http://lampson.test/js/commands.js' });
+  await page.locator('#in').fill('/');
+  check(await page.locator('#chatCommands button').count() === 7, 'slash exposes seven supported commands');
+  await page.locator('#in').press('Escape');
+  check(await page.locator('#chatCommands').isHidden(), 'Escape dismisses the palette');
+  await page.locator('#in').fill('/contexto'); await page.locator('#in').press('Enter');
+  await page.locator('select[name="compact_at"]').waitFor();
+  check(!await page.locator('[name="context_window"]').isVisible(), 'manual capacity override is hidden in advanced settings by default');
+  check((await page.locator('[data-context-capacity]').innerText()).includes('API del proveedor'), 'detected capacity identifies its source');
+  check(await page.locator('select[name="compact_at"] option[value="400000"]').count() === 1, '400k preset is available');
+  check(await page.locator('select[name="compact_at"] option[value="1000000"]').count() === 1, '1M preset is available');
+  await page.locator('select[name="compact_at"]').selectOption('400000');
+  check((await page.locator('[data-context-label]').innerText()).includes('sin guardar'), 'selection updates a clearly marked unsaved preview');
+  check((await page.locator('[data-context-threshold]').innerText()).replace(/\D/g, '') === '400000', 'preview reflects the selected threshold before saving');
+  await page.locator('[data-save]').click();
+  await page.waitForFunction(() => document.querySelector('[data-context-threshold]').textContent.replace(/\D/g, '') === '400000');
+  check(values.compact_at === '400000', 'settings save sends the selected threshold');
+  check(!(await page.locator('[data-context-label]').innerText()).includes('sin guardar'), 'successful save clears the pending label');
+  await page.locator('select[name="compact_at"]').selectOption('1000000');
+  check((await page.locator('[data-context-threshold]').innerText()).replace(/\D/g, '') === '841808', 'preview limits a manual threshold to detected capacity with reply headroom');
+  await page.locator('select[name="compact_at"]').selectOption('400000');
+  await page.screenshot({ path: join(artifacts, 'context-desktop.png') });
+  await page.evaluate(() => Panel.close());
+  await page.locator('#in').fill('/compact'); await page.locator('#in').press('Enter');
+  check(await page.evaluate(() => sent.length === 1 && sent[0][0] === '/compact'), 'manual compaction uses its dedicated server command');
+  await page.evaluate(() => { busy = true; });
+  await page.locator('#in').fill('/comprimir'); await page.locator('#in').press('Enter');
+  check(await page.evaluate(() => sent.length === 1), 'manual compaction cannot race an active task');
+  await page.evaluate(() => { busy = false; });
+  await page.locator('#in').fill('/'); await page.locator('#in').press('ArrowDown');
+  check(await page.locator('#chat-command-1').getAttribute('aria-selected') === 'true', 'keyboard navigation updates the selected option');
+  await page.locator('#in').press('Escape');
+  await page.evaluate(() => { const p = document.createElement('div'); p.className = 'panel'; p.style.cssText = 'width:min(620px,95vw);margin:20px auto;padding:24px'; p.innerHTML = '<div class="dform">' + browserModeHtml({ computer_grant_profile: '0' }) + '</div>'; document.body.prepend(p); });
+  check(await page.locator('select[name="computer_grant_profile"]').inputValue() === '0', 'string zero selects the separate browser');
+  check(await page.locator('select[name="computer_grant_profile"] option:checked').count() === 1, 'exactly one browser mode is selected');
+  await page.locator('select[name="computer_grant_profile"]').selectOption('1');
+  check((await page.locator('select[name="computer_grant_profile"] option:checked').innerText()).includes('Usar mi navegador abierto'), 'selection explicitly identifies the active browser mode');
+  check(await page.evaluate(() => !toggleHtml('x', '0', false, 'X', 'on', 'off').includes('checked')), 'zero is not treated as a truthy toggle');
+  await page.screenshot({ path: join(artifacts, 'browser-desktop.png') });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({ path: join(artifacts, 'browser-mobile.png') });
+  check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'browser choices fit a narrow viewport');
+  check(errors.length === 0, 'no browser runtime errors: ' + errors.join('; '));
+  console.log(`settings_commands_test: ${checks} checks passed; screenshots: ${artifacts}`);
+} finally { await browser.close(); }

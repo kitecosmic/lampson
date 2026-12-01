@@ -1,0 +1,35 @@
+use "./lib/settings.syn" as settings
+use "./lib/modelcontext.syn" as modelcontext
+
+test "unknown model keeps conservative automatic threshold"
+    assert_eq(settings.context_threshold("", ""), 80000)
+
+test "manual presets do not represent cumulative usage"
+    assert_eq(settings.context_threshold("400000", ""), 400000)
+    assert_eq(settings.context_threshold("1000000", ""), 1000000)
+
+test "automatic threshold reserves model headroom and output"
+    assert_eq(settings.context_threshold("", "1000000", 8192), 841808)
+
+test "manual threshold cannot exceed a declared model window"
+    assert_eq(settings.context_threshold("1000000", "1000000", 8192), 841808)
+    assert_eq(settings.context_threshold("400000", "1000000", 8192), 400000)
+    assert_eq(settings.context_threshold("400000", "128000", 8192), 100608)
+
+test "metadata extracts context separately from output"
+    assert_eq(modelcontext.extract({"context_length": 1000000, "max_tokens": 4096})["window"], 1000000)
+    assert_eq(modelcontext.extract({"max_tokens": 1000000})["window"], 0)
+    assert_eq(modelcontext.extract({"context_length": "unknown"})["window"], 0)
+
+test "endpoint input restrictions take precedence over theoretical context"
+    let info be modelcontext.extract({"context_length": 1000000, "top_provider": {"context_length": 128000}})
+    assert_eq(info["window"], 1000000)
+    assert_eq(info["input"], 128000)
+    assert_eq(modelcontext.extract({"max_input_tokens": 200000})["window"], 200000)
+    assert_eq(modelcontext.extract({"limit": {"context": 1000000, "input": 200000}})["input"], 200000)
+
+test "catalog is exact and scoped to the official endpoint"
+    let entries be {"fixture": {"window": 1000000, "input": 0}}
+    assert_eq(modelcontext.catalog_match("openai", "https://api.openai.com/v1/", "fixture", entries)["window"], 1000000)
+    assert_eq(modelcontext.catalog_match("openai", "https://custom.example/v1", "fixture", entries)["window"], 0)
+    assert_eq(modelcontext.catalog_match("openai", "https://api.openai.com/v1", "fixture-small", entries)["window"], 0)

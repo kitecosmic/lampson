@@ -505,6 +505,70 @@ sabemos que existe. **Documentación pública al final**, con todo probado; mien
 
 Decisiones y cambios de rumbo, lo más nuevo arriba.
 
+- **2026-12-01** — Capacidad del modelo detectada automáticamente (cambio local). El runtime calcula
+  la compactación para el proveedor, endpoint y modelo efectivos de cada ejecución, incluidos los overrides
+  por agente. Consulta solo metadatos GET: `/models`, detalle Anthropic (admite alias resueltos a IDs
+  canónicos) y contexto cargado de Ollama. Distingue contexto/entrada de límites de salida. Si no hay
+  metadatos, consulta el catálogo models.dev para endpoints oficiales y coincidencias exactas de modelo;
+  lleva un snapshot de capacidades (500 modelos al generarlo), renovación diaria y respaldo sin red.
+  No aplica el catálogo de un proveedor a un endpoint personalizado con el mismo nombre de modelo.
+  Caché por proveedor/endpoint/modelo: 15 minutos positiva, 2 minutos negativa, invalidada al cambiar keys;
+  usa estado compartido bajo serve y caché de módulo en CLI/subagentes. No usa completions para detectar
+  límites, ni transmite conversaciones o credenciales al catálogo. Si la capacidad es desconocida, indica
+  el fallback y limita la compactación a 80k hasta disponer de metadatos o una corrección avanzada.
+  General muestra un solo selector habitual, capacidad y fuente como información, vista previa diferenciada
+  de cambios guardados y corrección manual bajo Ajustes avanzados. Una corrección no puede superar un
+  límite conocido. `scripts/update-model-context.ps1` regenera el snapshot sin SDKs ni credenciales.
+  Pruebas: extracción y catálogo, fixture HTTP con caché e invalidación, aislamiento de endpoints/modelos,
+  Anthropic y Ollama, API de configuración real, Chrome, chat, continuidad y SDK.
+- **2026-12-01** — Contexto configurable y comandos del chat (cambio local). General permite elegir
+  compactación automática o umbrales de 80k a 1M, además de declarar opcionalmente la ventana del modelo.
+  Con ventana declarada se reserva 15% y la salida; sin ella, Automático conserva 80k. El umbral mide
+  contexto vivo estimado, no uso acumulado. `.env` tiene precedencia y los campos fijados allí se bloquean.
+  Los ajustes guardados se leen al próximo turno. El menú `/` ofrece acciones reales del chat, con teclado,
+  ratón y Escape: `/comprimir` (alias `/compact`) resume ahora dentro del worker y el lock de sesión;
+  `/contexto` abre el umbral; `/config`, `/modelo`, `/nuevo`, `/detener`, `/ayuda` son acciones locales.
+  No se manda un comando desconocido al modelo. La compactación manual conserva instrucciones, últimos
+  mensajes y tareas pendientes, e informa su uso. El navegador se elige con dos opciones excluyentes
+  (perfil abierto o separado), estado seleccionado explícito y descripción de las sesiones/cookies.
+  Los toggles normalizan `"0"` como apagado. Incluye pruebas reales en Chrome de teclado, guardado,
+  selección, bloqueo durante ejecución y layout estrecho, pruebas de política de contexto y regresión HTTP.
+- **2026-12-01** — Continuidad general, sin pedir «continúa» entre tramos (cambio local).
+  La investigación adicional confirma que Hermes usa `sys.maxsize` como límite de iteraciones por defecto
+  (`run_agent.py`), aunque un límite explícito sí solicita un resumen (`handle_max_iterations`). OpenCode
+  solo fuerza el cierre por pasos si el agente declara `steps`; su runner compacta durante la ejecución
+  (`packages/core/src/session/runner/llm.ts`). deepseek-harness mantiene el ciclo de turnos y pasos hasta
+  finalización o interrupción (`packages/core/agent-loop/src/agent.ts`), con compactación separada.
+  Lampson activa `LAMPSON_AUTO_CONTINUE=1` para conversaciones del runtime principal (web, terminal, SDK,
+  headless). `MAX_STEPS` y `BUDGET_TOKENS` delimitan tramos internos: se continúa con las herramientas
+  disponibles y se compacta contexto durante el trabajo, sin forzar un resumen ni solicitar otro mensaje.
+  Los contadores de repeticiones y rechazos sobreviven a los tramos; ocho rechazos consecutivos terminan
+  como `stalled`, con un bloqueo concreto. Los errores reales se cuentan consecutivamente, no a lo largo
+  de toda una tarea que sigue avanzando. Pasos y tokens se acumulan, incluyendo llamadas de compactación
+  y el resumen de errores. `LAMPSON_RUN_MAX_STEPS` y `LAMPSON_RUN_BUDGET_TOKENS` son topes totales
+  opcionales (0 por defecto), comprobados entre llamadas al modelo; no se renuevan. Incluso al alcanzar
+  esos topes se recogen informes en vuelo sin más llamadas LLM. Detener interrumpe la espera.
+  `AUTO_CONTINUE=0` conserva la modalidad acotada y la continuación por informes descrita debajo. Los
+  hijos mantienen sus asignaciones acotadas. Regresión: tarea de nueve operaciones que cruza varios tramos
+  y compacta, contabilidad acumulada, integración de hijos, bucle sin progreso, topes totales y Detener.
+- **2026-12-01** — Continuidad del padre al agotar tokens o pasos (cambio local, aún sin release).
+  El límite termina un tramo del modelo. Si quedan hijos, el harness espera sin llamadas LLM; un informe
+  nuevo o input recibido durante esa espera habilita otro tramo para integrar resultados y completar el
+  entregable. No publica el cierre provisional del tramo; suma pasos y uso de todos los tramos. Sin
+  informes ni input nuevos no renueva presupuesto. Los hijos conservan sus límites: `max_steps` y `budget`
+  son resultados parciales, no ejecuciones pausadas. El padre debe terminar lo pendiente o delegar un seguimiento.
+  La web mantiene Detener e input disponibles durante la espera y ya no abandona hijos a los 900 segundos.
+  El runtime compartido también espera por defecto (terminal, SDK y headless); `await_subagents=false`
+  conserva la salida sin espera para integradores que la soliciten explícitamente.
+  Referencias contrastadas en los repos vecinos: Hermes `tools/delegate_tool.py` reúne hijos cuando no hay
+  consumidor posterior, y reingresa resultados entre turnos cuando lo hay; OpenCode
+  `packages/core/src/tool/plugin/subagent.ts` bloquea la llamada foreground y
+  `session/subagent-completion.ts` entrega resultados background como mensajes sintéticos que reactivan al padre;
+  deepseek-harness `packages/subagent/subagent/src/manager.ts::waitForChildren` reúne activaciones y vuelve
+  a comprobar el árbol antes de permitir el cierre. Lampson aplica espera de hijos y continuación por resultados
+  dentro de la misma ejecución, sin exigir un mensaje humano. Regresión HTTP con mock: tokens agotados antes
+  del siguiente paso, límite de pasos, dos hijos con tiempos distintos, integración con herramientas, control
+  de uso acumulado, Detener, input durante la espera y límites efectivos sin hijos.
 - **2026-12-01** — 0.5.7. La configuración compartida declara permisos explícitos sobre `.lampson/global`:
   los workspaces nuevos reconocen el proveedor, las credenciales de Jev y la ruta guardada de Laya.
   El chat incorpora Markdown GFM sanitizado, tablas adaptables, citas, listas anidadas, bloques con lenguaje

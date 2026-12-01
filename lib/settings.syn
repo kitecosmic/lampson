@@ -4,6 +4,7 @@
 -- ventana "proveedor" de la web y /provider. .env sigue valiendo (LAMPSON_PROVIDER, LAMPSON_API_KEY[_X]):
 -- config.json gana sobre .env, y una key guardada acá se sella con as_secret() al leerla (nunca se
 -- devuelve al navegador ni se imprime; el frontend solo ve has_key).
+use "./modelcontext.syn" as modelcontext
 --
 -- Forma: {"provider": "deepseek", "model": "deepseek-chat", "keys": {"deepseek": "sk-…"}}
 
@@ -83,6 +84,7 @@ export task set_key(name, key)
     otherwise
         set doc["keys"][lower(name)] to trim(key)
     save(doc)
+    modelcontext.invalidate()
     give true
 
 export task set_default(name, model)
@@ -102,7 +104,7 @@ export task set_default(name, model)
 -- judge = off | jev | laya: el juez de decisión de Lampson (lib/judge.syn), una credencial propia que usa computer
 -- use y puede usar cualquier otra parte; judge_model = con laya, la carpeta del checkpoint; con jev, un id para
 -- pinear (opcional). computer_judge / computer_judge_model: los nombres del primer día (2026-09-28), solo se leen.
-export let KEYS be ["tz", "public_url", "webhook_url", "webhook_secret", "idle_hours", "computer_use", "computer_max_tabs", "computer_grant_profile", "judge", "judge_model", "computer_judge", "computer_judge_model"]
+export let KEYS be ["tz", "public_url", "webhook_url", "webhook_secret", "idle_hours", "compact_at", "context_window", "computer_use", "computer_max_tabs", "computer_grant_profile", "judge", "judge_model", "computer_judge", "computer_judge_model"]
 
 -- el archivo REAL, ignorando LAMPSON_NO_CONFIG: escribir con el doc en blanco de los tests pisaría provider/keys
 -- (pasó el 2026-08-29 probando la rueda con un web de test)
@@ -127,6 +129,9 @@ export task set_value(key, value)
     require env("LAMPSON_*")
     when not contains(KEYS, key)
         raise("unknown setting '" + text(key) + "'")
+    when (key == "compact_at" or key == "context_window") and trim(text(value)) != ""
+        when not matches(trim(text(value)), "[0-9]+") or number(value) < 8000 or number(value) > 4000000
+            raise("contexto: usá un entero entre 8000 y 4000000 tokens, o vacío para automático")
     let doc be load_raw()
     when trim(text(value)) == ""
         let clean be {}
@@ -158,6 +163,38 @@ export task values()
                 set out[k] to e
                 set out[k + "_from_env"] to true
     give out
+
+-- Ventana desconocida: mantener el umbral conservador. Con ventana declarada,
+-- reservar 15% y la salida antes del techo, incluso si el umbral manual es mayor.
+export task context_threshold(requested, window, output_tokens = 8192)
+    let wanted be when trim(text(requested)) == "" then 80000 otherwise number(requested)
+    when trim(text(window)) == ""
+        give max(1, wanted)
+    let safe be max(1000, floor(number(window) * 0.85) - output_tokens)
+    give when trim(text(requested)) == "" then safe otherwise min(wanted, safe)
+
+export task context_policy(detected = nothing, output_tokens = nothing)
+    require env("LAMPSON_*")
+    let doc be load()
+    let requested be env("LAMPSON_COMPACT_AT", text(get(doc, "compact_at", "")))
+    let window be env("LAMPSON_CONTEXT_WINDOW", text(get(doc, "context_window", "")))
+    let source be "manual"
+    let detected_window be when detected == nothing then 0 otherwise detected["window"]
+    let capacity_limit be detected_window
+    when detected != nothing and detected["input"] > 0
+        set capacity_limit to when capacity_limit > 0 then min(capacity_limit, detected["input"]) otherwise detected["input"]
+    when window == ""
+        set window to when capacity_limit > 0 then text(capacity_limit) otherwise ""
+        set source to when detected == nothing then "fallback" otherwise detected["source"]
+    otherwise when capacity_limit > 0
+        -- An override can lower a known limit; it cannot enlarge an endpoint's proven capacity.
+        set window to text(min(number(window), capacity_limit))
+    let output be when output_tokens == nothing then number(env("LAMPSON_MAX_TOKENS", "8192")) otherwise output_tokens
+    let threshold be context_threshold(requested, window, output)
+    -- An unknown model is not made safe by choosing a large manual threshold.
+    when window == ""
+        set threshold to min(threshold, 80000)
+    give {"threshold": threshold, "window": window, "detected_window": detected_window, "detected_limit": capacity_limit, "detected_source": when detected == nothing then "fallback" otherwise detected["source"], "output_tokens": output, "source": source, "requested": requested}
 
 -- el juez de computer use como ENTORNO para el runtime: Synsema lee SYNSEMA_JUDGE_* y TYPESAFE_API_KEY del proceso
 -- (o del .env) al arrancar, y un programa no puede cambiarlos en caliente. Lo usan quienes lanzan procesos: el

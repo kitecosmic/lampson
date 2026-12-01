@@ -24,6 +24,8 @@ trap restore EXIT
 cd "$here"
 LAMPSON_NO_CONFIG=1 LAMPSON_WORKSPACE="$tmp" synsema test unit.test.syn
 code=$?
+synsema test context_test.syn || code=1
+LAMPSON_NO_CONFIG=1 synsema run modelcontext_test.syn || code=1
 # procesos gestionados: supervisor-agente + proc_spawn — corre con `run` (el swarm no existe bajo `test`)
 LAMPSON_NO_CONFIG=1 LAMPSON_WORKSPACE="$tmp" synsema run proc_test.syn || code=1
 LAMPSON_NO_CONFIG=1 synsema run tty_test.syn || code=1
@@ -44,8 +46,11 @@ LAMPSON_NO_CONFIG=1 LAMPSON_WORKSPACE="$tmp" LAMPSON_PROVIDER=openai LAMPSON_WIR
 # API /v1 (keys, JSON, SSE, callback firmado) contra web.syn de verdad en :47990
 LAMPSON_NO_CONFIG=1 LAMPSON_WORKSPACE="$tmp" LAMPSON_PROVIDER=openai LAMPSON_WIRE=openai LAMPSON_BASE_URL=http://127.0.0.1:8765/v1 LAMPSON_API_KEY=x synsema run api_test.syn || code=1
 node tests/chat_composer_test.mjs || code=1
+if [ -n "${PLAYWRIGHT_MODULE_PATH:-}" ]; then node tests/settings_commands_test.mjs || code=1; fi
 node tests/session_navigation_test.mjs || code=1
 LAMPSON_NO_CONFIG=1 LAMPSON_WORKSPACE="$tmp" node tests/webchat_test.mjs || code=1
+LAMPSON_NO_CONFIG=1 LAMPSON_WORKSPACE="$tmp" node tests/subagent_limits_test.mjs || code=1
+LAMPSON_NO_CONFIG=1 LAMPSON_WORKSPACE="$tmp" LAMPSON_TEST_GENERAL_CONTINUATION=1 node tests/subagent_limits_test.mjs || code=1
 # el SDK de JavaScript (sdk/), modo local (run.syn --stdio) y modo servidor (web.syn en :47996)
 LAMPSON_NO_CONFIG=1 LAMPSON_WORKSPACE="$tmp" LAMPSON_PROVIDER=openai LAMPSON_WIRE=openai LAMPSON_BASE_URL=http://127.0.0.1:8765/v1 LAMPSON_API_KEY=x node tests/sdk_test.mjs || code=1
 # el SDK de Python (sdk/python), los mismos dos modos (web.syn en :47997)

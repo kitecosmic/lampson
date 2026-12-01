@@ -180,6 +180,9 @@
 .panel label.toggle input:checked + .knob::after { left:20px; background:var(--paper); opacity:1; }
 .panel label.toggle input:disabled + .knob { opacity:.45; cursor:not-allowed; }
 .panel label.toggle.on { color:var(--accent); }
+.panel label.toggle:has(input:focus-visible) .knob { outline:2px solid var(--accent); outline-offset:3px; }
+.panel .context-settings { border:0; padding:0; margin:0 0 24px; min-width:0; }
+.panel .context-settings legend { font:600 16px/1.4 var(--serif); margin-bottom:12px; }
 .panel .dform .trow label.toggle.on { color:var(--ink); }
 .panel .dform .trow { display:flex; flex-direction:column; gap:6px; margin:4px 0 16px; }
 /* ⚙ Apagar o reiniciar: botones que se confirman en el lugar (inlineConfirm) */

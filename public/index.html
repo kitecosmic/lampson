@@ -123,8 +123,9 @@
   <div>
     <form id="f">
       <div class="composer">
+        <div id="chatCommands" class="chat-commands" role="listbox" aria-label="Comandos del chat" hidden></div>
         <div class="attach" id="attach"></div>
-        <textarea id="in" rows="1" placeholder="¿Qué hacemos en este proyecto?  ·  !comando lo corrés vos  ·  Ctrl+V pega una imagen"></textarea>
+        <textarea id="in" rows="1" aria-controls="chatCommands" aria-expanded="false" placeholder="¿Qué hacemos en este proyecto?  ·  / comandos  ·  Ctrl+V pega una imagen"></textarea>
         <div class="crow"><span class="tools" id="agentHint2"></span><span class="keys">Enter envía · Shift+Enter salto</span><button id="stop" type="button" title="cortar el turno actual">■ detener</button><button id="send" class="primary" type="submit" title="enviar (Enter)">↑</button></div>
       </div>
     </form>
@@ -156,6 +157,7 @@
 <script src="/js/update.js"></script>
 <script src="/js/sessions.js"></script>
 <script src="/js/chat.js"></script>
+<script src="/js/commands.js"></script>
 <script src="/js/events.js"></script>
 <script src="/js/mobile.js"></script>
 <script src="/js/app.js"></script>

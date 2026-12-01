@@ -1,0 +1,174 @@
+-- Capacity discovery never sends conversation text and never calls a completion endpoint.
+use "./modelcatalog.syn" as catalog
+let CACHE be {}
+let REFRESHED be nothing
+let REVISION be 0
+
+-- serve has shared request state; CLI and child interpreters use their module cache.
+task cached_value(key, fallback = nothing)
+    try
+        give state_get(key, fallback)
+    recover err
+        give get(CACHE, key, fallback)
+
+task remember(key, value)
+    try
+        state_set(key, value)
+    recover err
+        set CACHE[key] to value
+
+export task invalidate()
+    set CACHE to {}
+    set REVISION to REVISION + 1
+    try
+        state_incr("modelcontext:revision", 1)
+    recover err
+        let ignored be true
+
+let OFFICIAL be {
+    "openai": ["https://api.openai.com/v1"],
+    "deepseek": ["https://api.deepseek.com", "https://api.deepseek.com/v1"],
+    "kimi": ["https://api.moonshot.ai/v1"],
+    "groq": ["https://api.groq.com/openai/v1"],
+    "grok": ["https://api.x.ai/v1"],
+    "openrouter": ["https://openrouter.ai/api/v1"],
+    "anthropic": ["https://api.anthropic.com/v1"],
+    "minimax": ["https://api.minimax.io/anthropic/v1"],
+    "glm": ["https://api.z.ai/api/paas/v4"],
+    "glm-coding": ["https://api.z.ai/api/coding/paas/v4"]
+}
+let CATALOG_IDS be {"openai": "openai", "deepseek": "deepseek", "kimi": "moonshotai", "groq": "groq", "grok": "xai", "openrouter": "openrouter", "anthropic": "anthropic", "minimax": "minimax", "glm": "zai", "glm-coding": "zai-coding-plan"}
+
+task clean_base(base)
+    let b be trim(base)
+    while ends_with(b, "/")
+        set b to slice(b, 0, length(b) - 1)
+    give b
+
+task capacity(value)
+    try
+        when type_of(value) != "number" and not matches(text(value), "[0-9]+")
+            give 0
+        let n be number(value)
+        give when n >= 1024 and n <= 50000000 then floor(n) otherwise 0
+    recover err
+        give 0
+
+-- Accept only capacity fields; max_tokens describes OUTPUT and must not become context.
+export task extract(entry)
+    when type_of(entry) != "map"
+        give {"window": 0, "input": 0}
+    let window be 0
+    let input_limit be 0
+    each key in ["context_length", "context_window", "contextWindow", "max_model_len", "max_context_length"]
+        let n be capacity(get(entry, key, 0))
+        when n > 0
+            set window to when window == 0 then n otherwise min(window, n)
+    each key in ["max_input_tokens", "input_token_limit"]
+        let n be capacity(get(entry, key, 0))
+        when n > 0
+            set input_limit to when input_limit == 0 then n otherwise min(input_limit, n)
+    let limits be get(entry, "limit", {})
+    when type_of(limits) == "map"
+        let n be capacity(get(limits, "context", 0))
+        when n > 0
+            set window to when window == 0 then n otherwise min(window, n)
+        let inp be capacity(get(limits, "input", 0))
+        when inp > 0
+            set input_limit to when input_limit == 0 then inp otherwise min(input_limit, inp)
+    let top be get(entry, "top_provider", {})
+    when type_of(top) == "map"
+        let n be capacity(get(top, "context_length", 0))
+        when n > 0
+            set input_limit to when input_limit == 0 then n otherwise min(input_limit, n)
+    when window == 0
+        set window to input_limit
+    give {"window": window, "input": input_limit}
+
+export task catalog_match(provider, base, model, models = nothing)
+    when not contains(OFFICIAL, provider) or not contains(OFFICIAL[provider], clean_base(base))
+        give {"window": 0, "input": 0}
+    let entries be when models == nothing then get(catalog.MODELS, provider, {}) otherwise models
+    let entry be get(entries, model, {})
+    give {"window": capacity(get(entry, "window", 0)), "input": capacity(get(entry, "input", 0))}
+
+task live(cfg)
+    require net
+    require net("0.0.0.0/0")
+    require net("::/0")
+    require time
+    let base be clean_base(cfg["base_url"])
+    let headers be {"Authorization": bearer(cfg["key"])}
+    when cfg["wire"] == "anthropic"
+        set headers to {"x-api-key": cfg["key"], "anthropic-version": "2023-06-01"}
+    let urls be [base + "/models"]
+    when cfg["wire"] == "anthropic"
+        set urls to [base + "/models/" + url_encode(cfg["model"]), base + "/models"]
+    -- Ollama's loaded context can be smaller than the model's training context.
+    when cfg["provider"] == "ollama" and ends_with(base, "/v1")
+        set urls to [slice(base, 0, length(base) - 3) + "/api/ps", base + "/models"]
+    each url in urls
+        try
+            let r be http_get(url, headers, timeout = 2)
+            when r["status"] == 200
+                let doc be json_decode(r["body"])
+                let entries be get(doc, "data", get(doc, "models", [doc]))
+                when type_of(entries) == "list"
+                    each entry in entries
+                        let id be text(get(entry, "id", get(entry, "name", get(entry, "model", ""))))
+                        when id == cfg["model"] or (cfg["provider"] == "ollama" and id == cfg["model"] + ":latest") or url == base + "/models/" + url_encode(cfg["model"])
+                            let info be extract(entry)
+                            when info["window"] > 0
+                                give info
+        recover err
+            let ignored be true
+    give {"window": 0, "input": 0}
+
+task refreshed_catalog(provider)
+    require net
+    require time
+    let saved be cached_value("modelcontext:catalog", REFRESHED)
+    when saved != nothing and now() < saved["expires"]
+        give get(saved["models"], provider, {})
+    let models be {}
+    try
+        let r be http_get("https://models.dev/api.json", {}, timeout = 3)
+        when r["status"] == 200
+            let doc be json_decode(r["body"])
+            each name in keys(CATALOG_IDS)
+                let entries be get(get(doc, CATALOG_IDS[name], {}), "models", {})
+                let selected be {}
+                each id in keys(entries)
+                    let info be extract(entries[id])
+                    when info["window"] > 0
+                        set selected[id] to info
+                set models[name] to selected
+    recover err
+        set models to {}
+    set REFRESHED to {"expires": now() + (when length(keys(models)) > 0 then 86400 otherwise 300), "models": models}
+    remember("modelcontext:catalog", REFRESHED)
+    give get(models, provider, {})
+
+export task resolve(cfg)
+    require time
+    let identity be cfg["provider"] + "\n" + clean_base(cfg["base_url"]) + "\n" + cfg["model"] + "\n" + text(cached_value("modelcontext:revision", REVISION))
+    let key be "modelcontext:" + decode(sha256(identity), "hex")
+    let cached be cached_value(key)
+    when cached != nothing and now() < cached["expires"]
+        give cached["info"]
+    let info be live(cfg)
+    set info["source"] to "api"
+    when info["window"] == 0
+        let official be contains(get(OFFICIAL, cfg["provider"], []), clean_base(cfg["base_url"]))
+        when official
+            set info to catalog_match(cfg["provider"], cfg["base_url"], cfg["model"])
+            when info["window"] == 0 or now() - catalog.UPDATED_AT > 86400
+                let fresh be refreshed_catalog(cfg["provider"])
+                let updated be catalog_match(cfg["provider"], cfg["base_url"], cfg["model"], fresh)
+                when updated["window"] > 0
+                    set info to updated
+            set info["source"] to "catalog"
+    when info["window"] == 0
+        set info["source"] to "fallback"
+    remember(key, {"expires": now() + (when info["window"] > 0 then 900 otherwise 120), "info": info})
+    give info

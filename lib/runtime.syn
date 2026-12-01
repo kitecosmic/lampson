@@ -545,7 +545,9 @@ export task boot(id, over, ask_fn)
     require secret("LAMPSON_*")
     let spec be spec_or_raise(id)
     let cfg be provider.config_for(pick(field(over, "provider", ""), spec["model"]["provider"]), pick(field(over, "model", ""), spec["model"]["model"]))
-    give {"cfg": cfg, "system": system_for(id, cfg), "opts": opts_for(id, field(over, "mode", ""), ask_fn), "agent": spec["id"], "spec": spec}
+    let opts be opts_for(id, field(over, "mode", ""), ask_fn)
+    set opts["compact_at_tokens"] to provider.context_policy(cfg)["threshold"]
+    give {"cfg": cfg, "system": system_for(id, cfg), "opts": opts, "agent": spec["id"], "spec": spec}
 
 -- ---------- sesiones (agente, thread) ----------
 
@@ -716,15 +718,18 @@ export task open(sobre, hooks)
 
 -- El buzón pertenece a una sesión, nunca al blackboard global (varios chats pueden estar vivos a la vez).
 task session_inbox(ctx, sid, hooks)
+    require env("LAMPSON_*")
     let opts be ctx["opts"]
+    -- Los hijos usan directamente loop.run_turn y conservan su ejecución acotada.
+    set opts["auto_continue"] to env("LAMPSON_AUTO_CONTINUE", "1") != "0"
     set opts["parent_session"] to sid
     when opts["inbox_fn"] != nothing
         task inbox(step, tag)
             give agents.parent_inbox(step, tag, sid)
         set opts to loop.with_final_inbox(loop.with_inbox(opts, inbox, ""))
-        when field(hooks, "await_subagents", false)
+        when field(hooks, "await_subagents", true)
             task final_inbox(step, tag)
-                give agents.wait_parent_inbox(step, tag, sid, 900)
+                give agents.wait_parent_inbox(step, tag, sid, 0)
             set opts["final_inbox_fn"] to final_inbox
     set ctx["opts"] to opts
     give ctx

@@ -211,6 +211,11 @@ try {
   check(idle.status === 409, 'closing race tells composer to submit a new turn');
   const resumed = await chat('correction-idle', { sid: batch.sid });
   check(resumed.sid === batch.sid && assistants(resumed).includes('applied correction-idle'), 'session lock is released and next turn preserves history');
+  const compressed = await chat('/compact', { sid: batch.sid });
+  check(compressed.done.stopped === 'compacted', 'manual compaction is handled by the harness');
+  check(!compressed.events.some(e => e.kind === 'tool_call'), 'manual compaction does not become a model task');
+  check(compressed.events.some(e => e.kind === 'compact'), 'manual compaction reports its context operation');
+  check(JSON.parse(readFileSync(join(root, '.lampson', 'sessions', batch.sid + '.json'), 'utf8')).messages.some(m => m.role === 'system'), 'manual compaction preserves system instructions');
   console.log(`webchat_test: ${checks} checks passed`);
 } catch (e) {
   console.error(e.stack); console.error('Full server log: ' + log); process.exitCode = 1;

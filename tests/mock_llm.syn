@@ -60,6 +60,22 @@ task has_tool_result(msgs)
     give false
 
 serve on 8765
+    route "GET /metadata/v1/models"
+        state_incr("metadata:requests", 1)
+        give {"data": [{"id": "context-large", "context_length": 1000000}, {"id": "context-small", "max_input_tokens": 32000}]}
+
+    route "GET /metadata/count"
+        give {"requests": state_get("metadata:requests", 0)}
+
+    route "GET /empty/v1/models"
+        give {"data": [{"id": "context-large", "max_tokens": 8192}]}
+
+    route "GET /local/api/ps"
+        give {"models": [{"name": "context-large:latest", "context_length": 16384}]}
+
+    route "GET /anthropic/v1/models/:model"
+        give {"id": "context-canonical-dated", "max_input_tokens": 200000}
+
     route "POST /v1/messages"
         let b be json of request
         let h be headers of request
@@ -82,6 +98,65 @@ serve on 8765
         let q be lower(last_user(msgs))
         let tools_seen be count_role(msgs, "tool")
         let n_tools_offered be when contains(b, "tools") then length(b["tools"]) otherwise 0
+        let scenarios be ["general-long-task", "general-stalled-task", "general-hard-step-cap", "general-hard-budget-cap", "general-hard-budget-children", "general-children-task"]
+        when starts_with(q, "summarize this conversation") and contains(q, "general-")
+            let found be where(scenarios, (s) => contains(q, s))
+            give reply_text(found[0] + "\nPreserve the latest general-progress operation from the recent tool results. The long task requires nine operations and then LONG TASK COMPLETE. Continue without asking for another message.")
+        let general be where(msgs, (m) => m["role"] == "user" and contains(text(m["content"]), "general-"))
+        when length(general) > 0
+            let found be where(scenarios, (s) => contains(text(general[0]["content"]), s))
+            let scenario be found[0]
+            when scenario == "general-children-task"
+                let delegated be length(where(msgs, (m) => m["role"] == "tool" and contains(text(m["content"]), "started sub-agent"))) > 0
+                when not delegated
+                    let out be reply_tools([tool_call("delegate", {"tasks": [{"agent": "explore", "brief": "limit-child-short"}, {"agent": "explore", "brief": "limit-child-long"}], "background": true})])
+                    set out["usage"] to {"prompt_tokens": 500, "completion_tokens": 1}
+                    give out
+                let reports be length(where(msgs, (m) => m["role"] == "user" and contains(text(m["content"]), "REPORT limit-child-")))
+                when reports < 2
+                    give reply_text("waiting draft")
+                when length(where(msgs, (m) => m["role"] == "tool" and contains(text(m["content"]), "integrated-child-reports"))) == 0
+                    give reply_tools([tool_call("bash", {"command": "printf integrated-child-reports"})])
+                give reply_text("GENERAL CHILDREN COMPLETE")
+            when scenario == "general-hard-budget-children"
+                let out be reply_tools([tool_call("delegate", {"tasks": [{"agent": "explore", "brief": "limit-child-short"}, {"agent": "explore", "brief": "limit-child-long"}], "background": true})])
+                set out["usage"] to {"prompt_tokens": 5001, "completion_tokens": 1}
+                give out
+            when n_tools_offered == 0
+                give reply_text("BLOCKED: repeated unchanged tool calls; a different approach is required.")
+            when scenario == "general-stalled-task"
+                let out be reply_tools([tool_call("ls", {"path": "."})])
+                set out["usage"] to {"prompt_tokens": 1, "completion_tokens": 1}
+                give out
+            let completed be 0
+            each m in msgs
+                when m["role"] == "tool" and starts_with(text(m["content"]), "general-progress-")
+                    set completed to max(completed, number(replace(m["content"], "general-progress-", "")))
+            when completed >= 9 and scenario == "general-long-task"
+                give reply_text("LONG TASK COMPLETE: all nine operations verified")
+            sleep(0.05)
+            let out be reply_tools([tool_call("bash", {"command": "printf general-progress-" + text(completed + 1)})])
+            set out["usage"] to {"prompt_tokens": when scenario == "general-hard-budget-cap" then 5001 otherwise 100, "completion_tokens": 1}
+            give out
+        when q == "limit-child-short" or q == "limit-child-long"
+            sleep(when q == "limit-child-short" then 1 otherwise 2)
+            give reply_text("REPORT " + q)
+        let limit_test be length(where(msgs, (m) => m["role"] == "user" and (m["content"] == "limit-parent-budget" or m["content"] == "limit-parent-steps" or starts_with(text(m["content"]), "limit-no-children")))) > 0
+        when limit_test
+            when length(where(msgs, (m) => m["role"] == "tool" and contains(text(m["content"]), "integrated-child-reports"))) > 0
+                give reply_text("DELIVERABLE completed using both reports")
+            when starts_with(q, "[harness] continue the original authorized task")
+                give reply_tools([tool_call("bash", {"command": "printf integrated-child-reports"})])
+            when contains(q, "do not call tools now")
+                give reply_text("LIMIT CHECKPOINT: say continue")
+            let has_delegate be length(where(msgs, (m) => m["role"] == "tool" and contains(text(m["content"]), "started sub-agent"))) > 0
+            when not starts_with(q, "limit-no-children") and not has_delegate
+                let out be reply_tools([tool_call("delegate", {"tasks": [{"agent": "explore", "brief": "limit-child-short"}, {"agent": "explore", "brief": "limit-child-long"}], "background": true})])
+                set out["usage"] to {"prompt_tokens": when q == "limit-parent-budget" then 500 otherwise 1, "completion_tokens": 1}
+                give out
+            let out be reply_tools([tool_call("ls", {"path": "."})])
+            set out["usage"] to {"prompt_tokens": when q == "limit-no-children-budget" then 500 otherwise 1, "completion_tokens": 1}
+            give out
         when q == "steering-batch"
             when tools_seen == 0
                 give reply_tools([tool_call("bash", {"command": "sleep 1; printf operation-complete"}), tool_call("ls", {"path": "."})])

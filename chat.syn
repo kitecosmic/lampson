@@ -561,7 +561,7 @@ task show_config(cfg, ws, profile, mode, opts)
     print("  modelo      " + cfg["model"] + "   max_tokens " + text(cfg["max_tokens"]) + "   timeout " + text(floor(cfg["timeout"])) + "s")
     print("  agente      " + profile + "   tools: " + join(agents.tool_names(runtime.get(profile)), ", "))
     print("  permisos    " + mode)
-    print("  límites     " + text(opts["max_steps"]) + " pasos/turno · " + text(floor(opts["budget_tokens"])) + " tokens/turno · compacta a " + text(floor(opts["compact_at_tokens"])))
+    print("  tramos      " + text(opts["max_steps"]) + " pasos · " + text(floor(opts["budget_tokens"])) + " tokens · compacta a " + text(floor(opts["compact_at_tokens"])))
     print("  workspace   " + ws)
     print("  computer    " + (when computer.enabled() then (when computer.driver() != "" then "encendido" otherwise "encendido · driver NO instalado (/computer-use)") otherwise "apagado (/computer-use on)"))
     print("")
@@ -891,7 +891,9 @@ set env_info to agents.env_info(cfg)
 task system_for(p)
     give runtime.system_for(p, cfg)
 task opts_for(p, mode)
-    give runtime.opts_for(p, mode, ask_user)
+    let current be runtime.opts_for(p, mode, ask_user)
+    set current["compact_at_tokens"] to provider.context_policy(cfg)["threshold"]
+    give current
 -- lo que runtime.turn / runtime.save necesitan de esta terminal: agente, cfg, opts y la sesión actual
 task turn_ctx()
     give {"ctx": {"cfg": cfg, "opts": opts, "agent": profile}, "session": sid, "thread": ""}

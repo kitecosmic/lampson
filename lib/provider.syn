@@ -23,6 +23,14 @@
 --   * number("4096") es FLOAT → json_encode emite 4096.0 y las APIs lo rechazan ("invalid params"): floor() para enteros.
 
 use "./settings.syn" as settings
+use "./modelcontext.syn" as modelcontext
+
+export task context_policy(cfg)
+    let detected be modelcontext.resolve(cfg)
+    let policy be settings.context_policy(detected, cfg["max_tokens"])
+    set policy["model"] to cfg["model"]
+    set policy["provider"] to cfg["provider"]
+    give policy
 
 let ANTHROPIC_VERSION be "2023-06-01"
 

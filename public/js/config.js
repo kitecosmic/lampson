@@ -9,7 +9,7 @@ function paintModel() {
   $('#model').style.display = cfg.provider ? '' : 'none';
 }
 const CFG_SECTIONS = [
-  { id: 'general', name: 'General', meta: 'zona horaria' },
+  { id: 'general', name: 'General', meta: 'contexto · compactación · zona horaria' },
   { id: 'approvals', name: 'Aprobaciones a distancia', meta: 'URL pública · webhook' },
   { id: 'computer', name: 'Computer use', meta: 'escritorio y navegador · driver aparte' },
   { id: 'judge', name: 'Juez de decisión', meta: 'Jev · Laya · decisiones rápidas con probabilidades' },
@@ -38,9 +38,32 @@ function judgeStatusHtml(j) {
 }
 // interruptor visible (pill con perilla): el texto cambia con el estado; fijado en .env queda deshabilitado
 function toggleHtml(name, on, fromEnv, envName, onText, offText) {
+  on = on === true || on === '1';
   return `<label class="toggle ${on ? 'on' : ''}" title="${fromEnv ? 'fijado en .env (' + envName + '): editalo ahí' : ''}"><input type="checkbox" name="${name}" ${on ? 'checked' : ''} ${fromEnv ? 'disabled' : ''}><span class="knob"></span><span class="tx" data-on="${esc(onText)}" data-off="${esc(offText)}">${on ? esc(onText) : esc(offText)}</span></label>`;
 }
 function paintToggle(lab) { const on = lab.querySelector('input').checked; const tx = lab.querySelector('.tx'); lab.classList.toggle('on', on); if (tx) tx.textContent = on ? tx.dataset.on : tx.dataset.off; }
+function contextHtml(v, policy = {}) {
+  const presets = ['', '80000', '128000', '200000', '400000', '600000', '800000', '1000000'];
+  if (v.compact_at && !presets.includes(v.compact_at)) presets.push(v.compact_at);
+  return `<fieldset class="context-settings"><legend>Contexto de la conversación</legend><label class="col">Comprimir automáticamente<select name="compact_at" ${v.compact_at_from_env ? 'disabled title="Fijado en .env (LAMPSON_COMPACT_AT)"' : ''}>${presets.map(n => `<option value="${n}" ${String(v.compact_at || '') === n ? 'selected' : ''}>${n ? Number(n).toLocaleString('es-AR') + ' tokens' : 'Automático'}</option>`).join('')}</select><span class="ds">Resume el historial antiguo y conserva los mensajes recientes para seguir trabajando. Se mide el contexto actual, no los tokens acumulados de uso.</span></label>`
+    + `<p class="ds" data-context-capacity>${contextCapacityText(policy)}</p>`
+    + `<p class="ds"><span data-context-label>Umbral guardado</span>: <strong data-context-threshold>${Number(policy.threshold || 80000).toLocaleString('es-AR')} tokens</strong>. Se reserva margen para la respuesta. Los cambios se aplican al próximo turno. También podés comprimir ahora con <code>/compact</code>.</p>`
+    + `<details class="context-advanced" ${v.context_window ? 'open' : ''}><summary>Ajustes avanzados</summary>`
+    + cfgField(v, 'context_window', 'Corregir la capacidad detectada', 'Automática', 'Solo para endpoints sin metadatos o con un límite distinto. Dejalo vacío para detectar automáticamente. Esta corrección no permite superar un límite conocido del endpoint.')
+    + `</details></fieldset>`;
+}
+function contextCapacityText(policy) {
+  const model = policy.model ? ' · ' + esc(policy.model) : '';
+  const window = Number(policy.detected_window || 0);
+  const source = (policy.detected_source || policy.source) === 'api' ? 'API del proveedor' : 'catálogo de modelos';
+  if (window > 0) return `Capacidad detectada${model}: <strong>${window.toLocaleString('es-AR')} tokens</strong> (${source}).${policy.source === 'manual' ? ' Hay una corrección manual activa.' : ''}`;
+  if (policy.source === 'manual') return `Capacidad corregida manualmente${model}. Podés volver a la detección automática desde Ajustes avanzados.`;
+  return `No se pudo detectar la capacidad${model}. Se usa un umbral conservador de hasta 80.000 tokens; elegir un valor mayor no amplía este límite.`;
+}
+function browserModeHtml(v) {
+  const shared = v.computer_grant_profile === true || v.computer_grant_profile === '1';
+  return `<label class="col">Navegador que usa el agente<select name="computer_grant_profile" ${v.computer_grant_profile_from_env ? 'disabled title="Fijado en .env (LAMPSON_COMPUTER_GRANT_PROFILE)"' : ''}><option value="1" ${shared ? 'selected' : ''}>Usar mi navegador abierto (con mis sesiones)</option><option value="0" ${!shared ? 'selected' : ''}>Usar un navegador separado (sin mis cookies)</option></select><span class="ds">Con tu navegador abierto, usa las sesiones de Chrome o Edge y abre una ventana propia con acceso a las cookies de ese perfil. El navegador separado usa un perfil propio, sin tus cookies ni sesiones. El cambio se aplica al reiniciar Lampson.${v.computer_grant_profile_from_env ? ' Esta opción está fijada en .env.' : ''}</span></label>`;
+}
 async function openCfg(section, onboarding) {
   let r; try { r = await (await fetch(BASE + '/api/settings/values')).json(); } catch (e) { r = { values: {} }; }
   const v = r.values || {};
@@ -54,6 +77,7 @@ async function openCfg(section, onboarding) {
       count: (rows) => `${rows.length} secciones`,
       detail: (s) => {
         if (s.id === 'general') return `<div class="dhead"><span class="nm serif">General</span></div><div class="dform"><p class="lead">Se guarda en <code>lampson/.lampson/config.json</code> (local). Un valor fijado en <code>.env</code> gana y se muestra bloqueado.</p>`
+          + contextHtml(v, r.context)
           + cfgField(v, 'tz', 'zona horaria', '-03:00', 'para «daily 09:00» y los horarios de las tareas programadas · vacío = la del sistema' + (typeof r.tz_detected === 'number' ? ` (ahora: ${fmtOff(r.tz_detected)})` : ''))
             + cfgField(v, 'idle_hours', 'apagar workspaces inactivos tras', '4', 'horas sin uso tras las que el hub apaga el proceso de un workspace (vuelve a arrancar al abrirlo, en 1-2 s) - 0 = nunca - los que tienen tareas programadas encendidas o politica siempre vivo no se apagan')
           + `<div class="pfoot"><button class="primary" data-save>Guardar</button><span class="derr"></span></div></div>`;
@@ -66,7 +90,7 @@ async function openCfg(section, onboarding) {
         if (s.id === 'computer') return `<div class="dhead"><span class="nm serif">Computer use</span>${toggleHtml('computer_use', v.computer_use, v.computer_use_from_env, 'LAMPSON_COMPUTER_USE', 'encendido', 'apagado')}</div><div class="dform"><p class="lead">El agente maneja tu escritorio y tu navegador <b>en segundo plano</b>: ve las ventanas, hace clic, escribe y navega sin moverte el mouse ni robarte el foco. Usa un <b>driver aparte</b> que Lampson no instala: encendé el interruptor y, si falta, acá abajo aparece el comando para instalarlo. Apagado, el agente ni ve la tool.</p>
           <div class="cu-status" id="cuStatus"><span class="ds">comprobando el driver…</span></div>`
           + cfgField(v, 'computer_max_tabs', 'pestañas como máximo', '5', 'cuántas pestañas distintas puede manejar el agente por corrida · los atajos que abren pestañas (ctrl+t…) se rechazan siempre: navega en la misma pestaña, y busca en la web con fetch (sin abrir nada)')
-          + `<div class="trow">${toggleHtml('computer_grant_profile', v.computer_grant_profile, v.computer_grant_profile_from_env, 'LAMPSON_COMPUTER_GRANT_PROFILE', 'usa mi navegador abierto (sesión iniciada)', 'navegador aparte, sin mis cookies')}<span class="ds">encendido (recomendado): el agente se ata a tu Chrome/Edge abierto y maneja páginas con precisión (formularios, desplegables) con tus sesiones; abre su propia ventana y no toca tus pestañas — puede ver páginas, cookies y sesiones de ese perfil · apagado: navegador aparte con perfil propio, sin tus cookies · aplica al reiniciar Lampson</span></div>`
+          + browserModeHtml(v)
           + `<div class="trow"><span class="ds">juez de decisión (acción «act»: elige los clics con probabilidades, sin gastar turnos del modelo): <span id="cuJudge">…</span> · se configura en <a href="#" data-goto-judge>⚙ Juez de decisión</a></span></div>`
           + `<div class="pfoot"><button class="primary" data-save-computer>Guardar</button><span class="derr"></span></div></div>`;
         if (s.id === 'judge') return `<div class="dhead"><span class="nm serif">Juez de decisión</span></div><div class="dform"><p class="lead">Un modelo chico que contesta <b>con probabilidades, no con texto</b>: elige una opción de una lista, dice si algo aplica o puntúa en una escala, en menos de un segundo. Es una credencial de Lampson, como el proveedor: hoy la usa <b>computer use</b> (elige en qué control hacer clic sin gastar un turno del modelo principal) y la van a poder usar otras partes que necesiten decidir rápido.</p>`
@@ -89,17 +113,33 @@ async function openCfg(section, onboarding) {
       },
       wire: (s, box) => {
         const err = (t) => { const e = box.querySelector('.derr'); if (e) e.textContent = t || ''; };
+        let contextPolicy = r.context || {};
+        const updateContext = (pending) => {
+          const threshold = box.querySelector('[data-context-threshold]'); if (!threshold) return;
+          pending = pending && (box.querySelector('[name="compact_at"]').value !== String(v.compact_at || '') || box.querySelector('[name="context_window"]').value !== String(v.context_window || ''));
+          const request = Number(box.querySelector('[name="compact_at"]').value || 0);
+          const override = Number(box.querySelector('[name="context_window"]').value || 0);
+          const detected = Number(contextPolicy.detected_limit || contextPolicy.detected_window || 0);
+          const window = override > 0 ? (detected > 0 ? Math.min(override, detected) : override) : detected;
+          const ceiling = window > 0 ? Math.max(1000, Math.floor(window * .85) - Number(contextPolicy.output_tokens || 8192)) : 80000;
+          const effective = request > 0 ? Math.min(request, ceiling) : ceiling;
+          threshold.textContent = Number(pending ? effective : contextPolicy.threshold || 80000).toLocaleString('es-AR') + ' tokens';
+          box.querySelector('[data-context-label]').textContent = pending ? 'Umbral al guardar (cambios sin guardar)' : 'Umbral guardado';
+        };
+        for (const name of ['compact_at', 'context_window']) { const el = box.querySelector(`[name="${name}"]`); if (el) el.addEventListener('input', () => updateContext(true)); }
         const save = box.querySelector('[data-save]');
         if (save) save.onclick = async () => {
           const body = {};
-          for (const key of ['tz', 'public_url', 'webhook_url', 'idle_hours']) { const el = box.querySelector(`[name="${key}"]`); if (el && !el.disabled) body[key] = el.value.trim(); }
+          for (const key of ['tz', 'public_url', 'webhook_url', 'idle_hours', 'compact_at', 'context_window']) { const el = box.querySelector(`[name="${key}"]`); if (el && !el.disabled) body[key] = el.value.trim(); }
           const sec = box.querySelector('[name="webhook_secret"]'); if (sec && sec.value.trim()) body.webhook_secret = sec.value.trim();
           if (body.tz && !/^[+-]?\d{1,2}(:?\d{2})?$/.test(body.tz)) { err('zona horaria: usá -03:00 o +0200'); return; }
           if (body.idle_hours && !/^[0-9]+([.][0-9]+)?$/.test(body.idle_hours)) { err('inactividad: horas (0 = nunca)'); return; }
+          for (const key of ['compact_at', 'context_window']) if (body[key] && (!/^\d+$/.test(body[key]) || Number(body[key]) < 8000 || Number(body[key]) > 4000000)) { err('contexto: un entero entre 8.000 y 4.000.000 tokens'); return; }
           err('guardando…');
           const r2 = await api(BASE + '/api/settings/values', body);
           if (!r2.ok) { err(r2.data.error || ('error ' + r2.status)); return; }
           Object.assign(v, r2.data.values || {}); err('✓ guardado'); add('meta', '⚙ configuración guardada'); loadSched(); loadApprovals();
+          if (r2.data.context) { contextPolicy = r2.data.context; updateContext(false); const capacity = box.querySelector('[data-context-capacity]'); if (capacity) capacity.innerHTML = contextCapacityText(contextPolicy); }
         };
         const saveC = box.querySelector('[data-save-computer]');
         if (saveC) {
@@ -129,13 +169,11 @@ async function openCfg(section, onboarding) {
               v.computer_use = sw.checked ? '1' : ''; err(sw.checked ? '✓ encendido' : '✓ apagado'); add('meta', '⚙ computer use ' + (sw.checked ? 'encendido' : 'apagado')); paintStatus(r2.data.status);
             } catch (e) { sw.checked = !sw.checked; paintToggle(lab); err(e.message); } finally { sw.disabled = false; }
           };
-          const gp = box.querySelector('[name="computer_grant_profile"]');
-          if (gp) gp.onchange = () => paintToggle(gp.closest('label'));
           const gj = box.querySelector('[data-goto-judge]'); if (gj) gj.onclick = (e) => { e.preventDefault(); openCfg('judge'); };
           saveC.onclick = async () => {
             const body = {};
             const mt = box.querySelector('[name="computer_max_tabs"]'); if (mt && !mt.disabled) { if (mt.value.trim() && !/^[0-9]+$/.test(mt.value.trim())) { err('pestañas: un número entero'); return; } body.max_tabs = mt.value.trim(); }
-            if (gp && !gp.disabled) body.grant_profile = gp.checked;
+            const selected = box.querySelector('[name="computer_grant_profile"]'); if (selected && !selected.disabled && !v.computer_grant_profile_from_env) body.grant_profile = selected.value === '1';
             err('guardando…'); saveC.disabled = true;
             try {
               const r2 = await api(BASE + '/api/computer', body);

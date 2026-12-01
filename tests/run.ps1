@@ -29,6 +29,13 @@ try {
     $prevNoCfg = $env:LAMPSON_NO_CONFIG; $env:LAMPSON_NO_CONFIG = "1"
     synsema test unit.test.syn
     $code = $LASTEXITCODE
+    synsema test context_test.syn
+    if ($LASTEXITCODE -ne 0) { $code = 1 }
+    $previousNoConfig = $env:LAMPSON_NO_CONFIG
+    $env:LAMPSON_NO_CONFIG = '1'
+    synsema run modelcontext_test.syn
+    if ($LASTEXITCODE -ne 0) { $code = 1 }
+    $env:LAMPSON_NO_CONFIG = $previousNoConfig
     # procesos gestionados: supervisor-agente + proc_spawn — corre con `run` (el swarm no existe bajo `test`)
     synsema run proc_test.syn
     if ($LASTEXITCODE -ne 0) { $code = 1 }
@@ -67,10 +74,20 @@ try {
     if ($LASTEXITCODE -ne 0) { $code = 1 }
     node tests/chat_composer_test.mjs
     if ($LASTEXITCODE -ne 0) { $code = 1 }
+    if ($env:PLAYWRIGHT_MODULE_PATH) {
+        node tests/settings_commands_test.mjs
+        if ($LASTEXITCODE -ne 0) { $code = 1 }
+    }
     node tests/session_navigation_test.mjs
     if ($LASTEXITCODE -ne 0) { $code = 1 }
     node tests/webchat_test.mjs
     if ($LASTEXITCODE -ne 0) { $code = 1 }
+    node tests/subagent_limits_test.mjs
+    if ($LASTEXITCODE -ne 0) { $code = 1 }
+    $env:LAMPSON_TEST_GENERAL_CONTINUATION = '1'
+    node tests/subagent_limits_test.mjs
+    if ($LASTEXITCODE -ne 0) { $code = 1 }
+    Remove-Item Env:LAMPSON_TEST_GENERAL_CONTINUATION
     # el SDK de JavaScript (sdk/), modo local (run.syn --stdio) y modo servidor (web.syn en :47996)
     node tests/sdk_test.mjs
     if ($LASTEXITCODE -ne 0) { $code = 1 }

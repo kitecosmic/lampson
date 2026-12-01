@@ -1,0 +1,86 @@
+-- Metadata probes use a disposable HTTP fixture, never a paid model.
+require net
+require net("0.0.0.0/0")
+require net("::/0")
+require exec
+require time
+require env("LAMPSON_*")
+require file.read(".lampson")
+require file.read(".lampson/**")
+require file.read(".lampson/global")
+require file.read(".lampson/global/**")
+use "./lib/modelcontext.syn" as modelcontext
+use "./lib/settings.syn" as settings
+use "./lib/provider.syn" as provider
+
+let port be "48768"
+let origin be "http://127.0.0.1:" + port
+let server be proc_spawn("synsema", ["serve", "tests/mock_llm.syn", "--port", port, "--bind", "127.0.0.1"], {"stderr": "merge"})
+let ready be false
+each i in range(40)
+    when not ready
+        sleep(0.1)
+        try
+            set ready to http_get(origin + "/metadata/count")["status"] == 200
+        recover err
+            set ready to false
+let failure be ""
+let web be nothing
+try
+    assert(ready)
+    let cfg be {"provider": "openai", "wire": "openai", "base_url": origin + "/metadata/v1", "model": "context-large", "key": "fake", "max_tokens": 8192}
+    let large be modelcontext.resolve(cfg)
+    assert_eq(large["window"], 1000000)
+    assert_eq(large["source"], "api")
+    assert_eq(modelcontext.resolve(cfg)["window"], 1000000)
+    assert_eq(json_decode(http_get(origin + "/metadata/count")["body"])["requests"], 1)
+    set cfg["model"] to "context-small"
+    assert_eq(modelcontext.resolve(cfg)["window"], 32000)
+    assert_eq(json_decode(http_get(origin + "/metadata/count")["body"])["requests"], 2)
+    set cfg["model"] to "context-large"
+    set cfg["base_url"] to origin + "/empty/v1"
+    let unknown be modelcontext.resolve(cfg)
+    assert_eq(unknown["window"], 0)
+    assert_eq(unknown["source"], "fallback")
+    set cfg["provider"] to "ollama"
+    set cfg["base_url"] to origin + "/local/v1"
+    assert_eq(modelcontext.resolve(cfg)["window"], 16384)
+    set cfg["base_url"] to origin + "/missing/v1"
+    assert_eq(modelcontext.resolve(cfg)["source"], "fallback")
+    modelcontext.invalidate()
+    set cfg["provider"] to "openai"
+    set cfg["base_url"] to origin + "/metadata/v1"
+    assert_eq(modelcontext.resolve(cfg)["window"], 1000000)
+    assert_eq(json_decode(http_get(origin + "/metadata/count")["body"])["requests"], 3)
+    assert_eq(settings.context_policy(large, 8192)["threshold"], 841808)
+    assert_eq(provider.context_policy(cfg)["model"], "context-large")
+    assert_eq(provider.context_policy(cfg)["threshold"], 841808)
+    set cfg["wire"] to "anthropic"
+    set cfg["base_url"] to origin + "/anthropic/v1"
+    set cfg["model"] to "context-alias"
+    assert_eq(modelcontext.resolve(cfg)["window"], 200000)
+    set web to proc_spawn("synsema", ["serve", "web.syn", "--port", "47993", "--bind", "127.0.0.1"], {"stderr": "merge", "env": {"LAMPSON_NO_CONFIG": "1", "LAMPSON_PROVIDER": "openai", "LAMPSON_WIRE": "openai", "LAMPSON_MODEL": "context-large", "LAMPSON_BASE_URL": origin + "/metadata/v1", "LAMPSON_API_KEY": "fake"}})
+    let active be false
+    each i in range(50)
+        when not active
+            sleep(0.1)
+            try
+                set active to http_get("http://127.0.0.1:47993/w/test/api/health")["status"] == 200
+            recover err
+                set active to false
+    assert(active)
+    let response be json_decode(http_get("http://127.0.0.1:47993/w/test/api/settings/values")["body"])
+    assert_eq(response["context"]["source"], "api")
+    assert_eq(response["context"]["detected_window"], 1000000)
+    assert_eq(response["context"]["threshold"], 841808)
+    let again be json_decode(http_get("http://127.0.0.1:47993/w/test/api/settings/values")["body"])
+    assert_eq(again["context"]["model"], "context-large")
+    assert_eq(json_decode(http_get(origin + "/metadata/count")["body"])["requests"], 4)
+recover err
+    set failure to text(err)
+proc_close(server)
+when web != nothing
+    proc_close(web)
+when failure != ""
+    raise(failure)
+print("modelcontext_test: metadata, input limit, per-model cache, endpoint isolation, loaded Ollama context, failure fallback, invalidation and policy passed")

@@ -19,10 +19,12 @@
 -- Garantías (las mismas que documenta llm.md de Synsema):
 --   * Solo se ejecutan tools del allow-list (registry). Un nombre alucinado → error devuelto al modelo.
 --   * Cada tool corre con call_tool: sus `require` ∩ los del programa. No puede exceder su mandato.
---   * Loop acotado por max_steps y budget_tokens (el guard va en la condición del while).
+--   * El runtime principal continúa por tramos; los hijos conservan max_steps/budget_tokens.
+--     run_max_steps y run_budget_tokens son topes totales opcionales y no se renuevan.
 --   * Un error de tool NO rompe el loop: se devuelve al modelo como resultado (así aprende y corrige).
 
 use "./provider.syn" as provider
+use "./settings.syn" as settings
 use "./permission.syn" as permission
 use "./mcp.syn" as mcp
 use "./plugins.syn" as plugins
@@ -222,7 +224,7 @@ export task estimate_tokens(messages)
 
 -- Compaction del contexto:
 -- resume todo menos el system y los últimos `keep_last` mensajes en un único mensaje user.
-export task compact(cfg, messages, keep_last)
+export task compact(cfg, messages, keep_last, account_fn = nothing)
     require net
     require net("0.0.0.0/0")
     require net("::/0")
@@ -253,6 +255,8 @@ export task compact(cfg, messages, keep_last)
     let req be [{"role": "system", "content": "You summarize agent conversations for context compaction."},
                 {"role": "user", "content": "Summarize this conversation between a user and a coding agent so the agent can continue seamlessly. Keep: the user's goals and constraints, decisions made, files touched (with what changed), current state, pending work, and any errors seen. Be concise but complete. Output plain text.\n\n" + truncate_text(transcript, 120000)}]
     let r be provider.chat_retry(cfg, req, [], 2)
+    when account_fn != nothing
+        call(account_fn, {"consumed": r["usage"]})
     when r["error"] != nothing
         give messages
     let summary be {"role": "user", "content": "[Context compacted — summary of the earlier conversation]\n" + r["text"] + "\n[End of summary. The conversation continues below.]"}
@@ -429,7 +433,74 @@ task add_inbox(msgs, incoming, on_event, tag)
             set out to append(out, {"role": "user", "content": m})
     give out
 
+-- Un límite corta un tramo del modelo, no la vida de los hijos que ya se lanzaron.
+-- Solo un informe nuevo (o input recibido durante la espera) habilita otro tramo;
+-- sin trabajo entrante se conserva el límite original, evitando renovaciones vacías.
 export task run_turn(cfg, messages, opts, on_event)
+    require time
+    set opts["compact_at_tokens"] to provider.context_policy(cfg)["threshold"]
+    let final_inbox be get(opts, "final_inbox_fn", nothing)
+    when final_inbox == nothing or not get(opts, "inbox_final", false)
+        give run_segment(cfg, messages, opts, on_event)
+    let msgs be messages
+    let steps be 0
+    let usage be {"input": 0, "output": 0, "cached": 0}
+    let reports be 0
+    task events(kind, data, tag)
+        when kind == "inbox" and type_of(data) == "text" and starts_with(data, "[harness] Sub-agent ")
+            set reports to reports + 1
+        emit(on_event, kind, data, tag)
+    set opts["defer_final"] to true
+    while true
+        set reports to 0
+        let result be run_segment(cfg, msgs, opts, events)
+        set msgs to result["messages"]
+        set steps to steps + result["steps"]
+        each field in ["input", "output", "cached"]
+            set usage[field] to usage[field] + get(result["usage"], field, 0)
+        let limited be result["stopped"] == "budget" or result["stopped"] == "max_steps"
+        let hard_end be result["stopped"] == "run_budget" or result["stopped"] == "run_max_steps"
+        -- Un tope total prohíbe nuevas llamadas al modelo, pero no descarta informes
+        -- ya en vuelo. Drenar el buzón antes del cierre sin conceder otro presupuesto.
+        when hard_end
+            emit(on_event, "busy", {"label": "recogiendo informes de subagentes", "kind": "subagents"}, opts["tag"])
+            let draining be true
+            while draining
+                let incoming be call(final_inbox, {"step": steps, "tag": opts["tag"]})
+                when incoming == nothing
+                    set draining to false
+                otherwise
+                    set msgs to add_inbox(msgs, incoming, events, opts["tag"])
+                    when incoming["stop"]
+                        set draining to false
+                        set result["stopped"] to "stopped"
+                        set result["text"] to ""
+            emit(on_event, "idle", nothing, opts["tag"])
+        when limited
+            emit(on_event, "busy", {"label": "recogiendo informes de subagentes", "kind": "subagents"}, opts["tag"])
+            let incoming be call(final_inbox, {"step": steps, "tag": opts["tag"]})
+            emit(on_event, "idle", nothing, opts["tag"])
+            when incoming != nothing
+                set msgs to add_inbox(msgs, incoming, events, opts["tag"])
+                when incoming["stop"]
+                    set result["stopped"] to "stopped"
+                    set result["text"] to ""
+                    set limited to false
+                otherwise when length(incoming["messages"]) > 0
+                    -- Incluye indicaciones humanas recibidas mientras se esperaba.
+                    set reports to reports + 1
+        when limited and reports > 0
+            emit(on_event, "inbox", "[harness] Continuación automática: llegaron informes o indicaciones; nuevo tramo para completar el trabajo pendiente.", opts["tag"])
+            set msgs to append(msgs, {"role": "user", "content": "[harness] Continue the original authorized task using the sub-agent reports and any user updates above. The previous limit ended a model segment, not the task. You have a fresh segment budget. Complete the deliverable; do not ask the user to say continue. A child marked max_steps or budget returned a partial report, not a paused execution: inspect its work and finish or delegate a scoped follow-up if necessary."})
+        otherwise
+            set result["messages"] to msgs
+            set result["steps"] to steps
+            set result["usage"] to usage
+            when result["text"] != "" and (result["stopped"] == "done" or limited or hard_end)
+                emit(on_event, "assistant", result["text"], opts["tag"])
+            give result
+
+task run_segment(cfg, messages, opts, on_event)
     require net
     require net("0.0.0.0/0")
     require net("::/0")
@@ -454,22 +525,55 @@ export task run_turn(cfg, messages, opts, on_event)
     let seen_reads be {}
     -- y un tope TOTAL por turno de llamadas de solo lectura (el de racha se reinicia con cualquier acción)
     let reads_total be 0
+    let refusals be 0
     let turn_cap be cap * 2
     let catalog be opts["catalog"]
     let max_steps be opts["max_steps"]
     let budget be opts["budget_tokens"]
+    let automatic be get(opts, "auto_continue", false)
+    let segment_steps be 0
+    let segment_spent be 0
+    let hard_steps be get(opts, "run_max_steps", 0)
+    let hard_budget be get(opts, "run_budget_tokens", 0)
     let tag be opts["tag"]
+    task compact_usage(consumed)
+        each field in ["input", "output", "cached"]
+            set usage[field] to usage[field] + get(consumed, field, 0)
+        set spent to spent + provider.cost_tokens(consumed)
+        emit(on_event, "usage", {"step": steps, "usage": consumed, "total": usage, "phase": "compact"}, tag)
+    task hard_stop(why)
+        let note be "Se alcanzó el tope total configurado para esta ejecución (" + why + "). El trabajo y sus resultados quedan guardados en la conversación."
+        when not get(opts, "defer_final", false)
+            emit(on_event, "assistant", note, tag)
+        give {"messages": append(msgs, {"role": "assistant", "content": note, "tool_calls": []}), "text": note, "steps": steps, "usage": usage, "stopped": why}
     -- ¿este modelo acepta imágenes? lo leen las tools que producen capturas (computer_use) para avisar al modelo
     share provider.supports_vision(cfg) as "lampson:vision"
     -- compaction preventiva
     when estimate_tokens(msgs) > opts["compact_at_tokens"]
         emit(on_event, "compact", {"before": estimate_tokens(msgs)}, tag)
-        set msgs to compact(cfg, msgs, 6)
+        set msgs to compact(cfg, msgs, 6, compact_usage)
         -- la lista de tareas activa sobrevive a la compaction (solo lo pendiente)
         let td be todo.active_text()
         when td != ""
             set msgs to append(msgs, {"role": "user", "content": td})
-    while steps < max_steps and spent <= budget
+    while automatic or (steps < max_steps and spent <= budget)
+        when (hard_steps > 0 and steps >= hard_steps) or (hard_budget > 0 and spent >= hard_budget)
+            let why be when hard_steps > 0 and steps >= hard_steps then "run_max_steps" otherwise "run_budget"
+            give hard_stop(why)
+        when automatic and ((steps - segment_steps >= max(1, max_steps)) or (spent - segment_spent >= max(1, budget)))
+            set segment_steps to steps
+            set segment_spent to spent
+            set reads_total to 0
+            emit(on_event, "inbox", "[harness] Continúa automáticamente el trabajo autorizado; comienza otro tramo interno.", tag)
+        -- Compactar durante tareas largas, no solo al entrar en la conversación.
+        when automatic and estimate_tokens(msgs) > opts["compact_at_tokens"]
+            emit(on_event, "compact", {"before": estimate_tokens(msgs)}, tag)
+            set msgs to compact(cfg, msgs, 6, compact_usage)
+            let td be todo.active_text()
+            when td != ""
+                set msgs to append(msgs, {"role": "user", "content": td})
+        when hard_budget > 0 and spent >= hard_budget
+            give hard_stop("run_budget")
         set steps to steps + 1
         -- recibos: los tool results viejos dejan de viajar completos en cada request
         set msgs to prune_results(msgs)
@@ -484,7 +588,7 @@ export task run_turn(cfg, messages, opts, on_event)
         -- último paso: sin tools + instrucción explícita → respuesta final (truco de llm.md: catálogo vacío)
         -- presupuesto de tokens (visto 2026-08-28: 16 pasos leyendo 30 archivos, 420k tokens, 0 ediciones):
         -- al 80% un aviso anexado al último tool result (una sola vez, cache-safe); al 95% respuesta final sin tools
-        when spent >= budget * 0.8 and not nudged
+        when not automatic and spent >= budget * 0.8 and not nudged
             let noted be append_to_last_tool(msgs, "[SYSTEM NOTICE — token budget nearly exhausted: " + text(spent) + " of " + text(floor(budget)) + "] Stop new discovery/verification work now. Produce the required deliverable (the edits, the answer, the summary) from the state you already have, completing only mandatory writes.")
             when noted["ok"]
                 set nudged to true
@@ -493,16 +597,16 @@ export task run_turn(cfg, messages, opts, on_event)
         -- pocos pasos antes del límite, un aviso (una vez): que deje las cosas en orden antes de que se corte — guardar
         -- lo hecho y, en un equipo, contar dónde quedó (visto 2026-10-18: el Dev llegó a 25 pasos a mitad de una tarea,
         -- sin commit ni aviso, y el equipo quedó esperándolo)
-        when max_steps > 8 and steps == max_steps - 3
+        when not automatic and max_steps > 8 and steps == max_steps - 3
             let wrap be append_to_last_tool(msgs, "[SYSTEM NOTICE — 3 tool calls left in this turn] Finish the step you are on and leave your work in order: save/commit what you have, and if you are in a team, update the board and `send` your status (what is done, what is left). If the work isn't finished, you get a new turn to continue where you left off.")
             when wrap["ok"]
                 set msgs to wrap["msgs"]
                 emit(on_event, "inbox", "quedan 3 pasos en este turno: el harness le pidió que deje todo en orden", tag)
-        let over_budget be spent >= budget * 0.95
-        let last_step be steps == max_steps or over_budget
+        let over_budget be not automatic and spent >= budget * 0.95
+        let last_step be not automatic and (steps == max_steps or over_budget)
         when last_step
             let why be when over_budget then "Token budget for this turn is exhausted (" + text(spent) + " of " + text(floor(budget)) + " tokens)" otherwise "Step limit reached for this turn (" + text(max_steps) + " tool calls)"
-            set msgs to append(msgs, {"role": "user", "content": "[harness] " + why + ". Do NOT call tools now. Reply with a short status: what you completed, what is verified, and exactly what remains to do next. The user can say 'continue' to resume."})
+            set msgs to append(msgs, {"role": "user", "content": "[harness] " + why + ". Do NOT call tools now. Reply with a short status: what you completed, what is verified, and exactly what remains to do next. Return a concrete partial report if work remains."})
         emit(on_event, "busy", {"label": "pensando", "kind": "llm"}, tag)
         let r be provider.chat_retry(cfg, msgs, catalog, 3)
         emit(on_event, "idle", nothing, tag)
@@ -549,7 +653,7 @@ export task run_turn(cfg, messages, opts, on_event)
             emit(on_event, "inbox", "llegaron mensajes mientras respondía: rehago la respuesta", tag)
             set msgs to add_inbox(msgs, late, on_event, tag)
         otherwise when length(calls) == 0
-            when clean_text != ""
+            when clean_text != "" and not get(opts, "defer_final", false)
                 emit(on_event, "assistant", clean_text, tag)
             set final_text to clean_text
             give {"messages": msgs, "text": final_text, "steps": steps, "usage": usage, "stopped": when over_budget then "budget" otherwise (when last_step then "max_steps" otherwise "done")}
@@ -607,7 +711,15 @@ export task run_turn(cfg, messages, opts, on_event)
                 -- repeticiones) ya castigan con el rechazo y no deben además cortar el turno
                 when (starts_with(out, "ERROR") or starts_with(out, "DENIED")) and not starts_with(out, "ERROR: exploration cap") and not starts_with(out, "ERROR: this turn already made") and not starts_with(out, "ERROR: you already called")
                     set errors to errors + 1
+                otherwise when not starts_with(out, "ERROR") and not starts_with(out, "DENIED")
+                    set errors to 0
                 emit(on_event, "tool_result", {"call": tc, "output": out}, tag)
+                -- Los rechazos repetidos también son falta de progreso: no reiniciar esta
+                -- cuenta al cruzar un tramo ni repetir indefinidamente herramientas bloqueadas.
+                when starts_with(out, "ERROR: exploration cap") or starts_with(out, "ERROR: this turn already made") or starts_with(out, "ERROR: you already called")
+                    set refusals to refusals + 1
+                otherwise
+                    set refusals to 0
                 set msgs to append(msgs, tool_result_msg(tc, out))
                 -- captura de pantalla pendiente (computer_use): adjunta como imagen si el proveedor tiene visión
                 observe "computer:screenshot" as shot
@@ -622,15 +734,18 @@ export task run_turn(cfg, messages, opts, on_event)
             set msgs to add_inbox(msgs, steering, on_event, tag)
             when steering["stop"]
                 give {"messages": msgs, "text": "", "steps": steps, "usage": usage, "stopped": "stopped"}
-        when errors >= MAX_ERRORS_PER_TURN
-            set msgs to append(msgs, {"role": "user", "content": "[harness] Too many tool errors this turn. Stop calling tools and report what happened."})
+        when errors >= MAX_ERRORS_PER_TURN or refusals >= MAX_ERRORS_PER_TURN
+            set msgs to append(msgs, {"role": "user", "content": "[harness] Repeated tool errors or blocked calls prevent progress. Stop calling tools. Report the concrete blocker, what is saved, and what input or external change is required. Do not ask the user to say continue."})
             emit(on_event, "busy", {"label": "pensando", "kind": "llm"}, tag)
             let fin be provider.chat_retry(cfg, msgs, [], 2)
+            each field in ["input", "output", "cached"]
+                set usage[field] to usage[field] + get(fin["usage"], field, 0)
+            emit(on_event, "usage", {"step": steps, "usage": fin["usage"], "total": usage}, tag)
             emit(on_event, "idle", nothing, tag)
             let fin_text be strip_raw_tool_calls(fin["text"])
             set msgs to append(msgs, {"role": "assistant", "content": fin_text, "tool_calls": []})
             emit(on_event, "assistant", fin_text, tag)
-            give {"messages": msgs, "text": fin_text, "steps": steps, "usage": usage, "stopped": "too_many_errors"}
+            give {"messages": msgs, "text": fin_text, "steps": steps, "usage": usage, "stopped": when refusals >= MAX_ERRORS_PER_TURN then "stalled" otherwise "too_many_errors"}
     set stopped to when spent > budget then "budget" otherwise "max_steps"
     give {"messages": msgs, "text": final_text, "steps": steps, "usage": usage, "stopped": stopped}
 
@@ -640,8 +755,10 @@ export task default_opts(registry, catalog, ask_fn)
     give {
         "max_steps": floor(number(env("LAMPSON_MAX_STEPS", "60"))),
         "budget_tokens": number(env("LAMPSON_BUDGET_TOKENS", "400000")),
+        "run_max_steps": number(env("LAMPSON_RUN_MAX_STEPS", "0")),
+        "run_budget_tokens": number(env("LAMPSON_RUN_BUDGET_TOKENS", "0")),
         "permission_mode": lower(env("LAMPSON_PERMISSION", "ask")),
-        "compact_at_tokens": number(env("LAMPSON_COMPACT_AT", "80000")),
+        "compact_at_tokens": settings.context_policy()["threshold"],
         "ask_fn": ask_fn,
         "registry": registry,
         "catalog": catalog,
