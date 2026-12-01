@@ -505,6 +505,11 @@ sabemos que existe. **Documentación pública al final**, con todo probado; mien
 
 Decisiones y cambios de rumbo, lo más nuevo arriba.
 
+- **2026-12-01** — 0.5.6. Sesiones web guardadas antes del primer turno, URLs por conversación y reconexión a
+  ejecuciones independientes del navegador. Los mensajes intermedios se incorporan al siguiente paso sin cancelar
+  herramientas pendientes; Detener usa una señal separada. Informes de subagentes asociados a su sesión y
+  computer use reservado al agente principal. El paquete npm incluye/copia synsema.json y alinea su dependencia
+  con el motor validado 0.6.67. La investigación de navegación restringida queda fuera de esta versión.
 - **2026-11-23** — 0.5.5. v0.5.4 salió rota: en el techo del motor de lampson.ps1, `$Fixed:` dentro de un string se
   interpola como variable con calificador de scope (como `$env:PATH`) y el `:` seguido de espacio rompe el PARSEO del
   archivo entero (PowerShell valida la sintaxis antes de ejecutar: lampson no arrancaba con NINGÚN motor, ni siquiera

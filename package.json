@@ -1,6 +1,6 @@
 {
   "name": "lampson",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "description": "A coding agent written in Synsema: terminal + web, tools confined to the mounted project, plugins (your own tools, any language), LSP, MCP, sub-agents. Also an SDK: import { Lampson } from \"lampson\" (server or local mode).",
   "license": "MIT",
   "repository": {
@@ -36,6 +36,7 @@
     "hub.tpl.syn",
     "edge.syn",
     "cli.syn",
+    "synsema.json",
     "lampson.ps1",
     "lampson.sh",
     "lampson.cmd",
@@ -47,7 +48,7 @@
     "node": ">=18"
   },
   "dependencies": {
-    "synsema": "0.6.64"
+    "synsema": "0.6.67"
   },
   "scripts": {
     "test": "pwsh -NoProfile -File tests/run.ps1"
