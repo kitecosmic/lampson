@@ -73,10 +73,10 @@ write_file(ADIR + "/rt-ask.agent.json", json_encode({"id": "rt-ask", "system": "
 write_file(ADIR + "/rt-mid.agent.json", json_encode({"id": "rt-mid", "system": "Bot lento.", "tools": ["ls"], "buffer": {"quiet_s": 0.3, "max_s": 2}}))
 write_file(ADIR + "/rt-api2.agent.json", json_encode({"id": "rt-api2", "system": "Otro bot."}))
 
-let mock be proc_spawn("synsema", ["serve", "tests/mock_llm.syn"], {"stderr": "merge"})
+let mock be proc_spawn("synsema", ["serve", "tests/mock_llm.syn", "--port", env("LAMPSON_TEST_LLM_PORT", "8765")], {"stderr": "merge"})
 let cbs be proc_spawn("synsema", ["serve", "tests/mock_callback.syn"], {"stderr": "merge"})
 let web be proc_spawn("synsema", ["serve", "web.syn", "--port", "47990", "--bind", "127.0.0.1"], {"stderr": "merge", "env": {"LAMPSON_WEBHOOK_SECRET": "s3cret", "LAMPSON_CHATWOOT_URL": "http://127.0.0.1:8767/", "LAMPSON_CHATWOOT_TOKEN": "tok-test", "LAMPSON_CHATWOOT_WEBHOOK_SECRET": "cwsecret", "LAMPSON_CHANNEL_CHATWOOT_AGENT": "rt-buf", "LAMPSON_TELEGRAM_TOKEN": "T1", "LAMPSON_TELEGRAM_WEBHOOK_SECRET": "tgsecret", "LAMPSON_TELEGRAM_API": "http://127.0.0.1:8767", "LAMPSON_CHANNEL_TELEGRAM_AGENT": "rt-buf"}})
-check(wait_up("http://127.0.0.1:8765/v1/models"), "mock LLM arriba")
+check(wait_up("http://127.0.0.1:" + env("LAMPSON_TEST_LLM_PORT", "8765") + "/v1/models"), "mock LLM arriba")
 check(wait_up("http://127.0.0.1:8767/last"), "receptor de callbacks arriba")
 check(wait_up("http://127.0.0.1:47990/w/test/api/health"), "web.syn arriba en :47990")
 
@@ -116,6 +116,33 @@ check(not contains(apply((a) => a["id"], agb["agents"]), "worker"), "worker no s
 
 print("POST /v1/messages (JSON)")
 let created be []
+print("chat web: dos informes background sin segundo mensaje del usuario")
+let chat_res be http_post("http://127.0.0.1:47990/w/test/api/chat", json_encode({"message": "background-reports", "agent": "build", "permission": "strict"}), {}, 30)
+let chat_events be []
+each line in split(text(chat_res["body"]), "\n")
+    when starts_with(line, "data:")
+        set chat_events to append(chat_events, json_decode(trim(slice(line, 5, length(line)))))
+let chat_done be where(chat_events, (ev) => ev["kind"] == "done")
+let chat_reports be where(chat_events, (ev) => ev["kind"] == "inbox" and contains(text(ev["data"]), "[harness] Sub-agent"))
+check(chat_res["status"] == 200 and length(chat_done) == 1, "una petición SSE termina una sola vez")
+check(length(chat_reports) == 2, "ambos sobres llegan antes de done, sin enviar otro mensaje")
+check(contains(text(chat_res["body"]), "parent received long report"), "el principal procesó el informe tardío")
+when length(chat_done) == 1
+    let chat_sid be chat_done[0]["data"]["session"]
+    set created to append(created, chat_sid)
+    let history be session.load(chat_sid)["messages"]
+    check(length(where(history, (m) => m["role"] == "user" and contains(text(m["content"]), "[harness] Sub-agent"))) == 2, "los informes quedan guardados en la conversación")
+    let owned be []
+    each child_file in list_dir(".lampson/agents")
+        when ends_with(child_file["name"], ".json")
+            let cp be ".lampson/agents/" + child_file["name"]
+            let child be json_decode(read_file(cp))
+            when get(child, "parent", "") == chat_sid
+                set owned to append(owned, child)
+                rm_file(cp)
+                rm_file(".lampson/agents/" + child["id"] + ".log")
+    check(length(owned) == 2 and length(where(owned, (c) => c["delivered"])) == 2, "sesión padre confiable: ignora _parent inventado por el modelo")
+
 let m1 be post("/messages", {"to": "rt-api", "thread": "api:cliente-1", "text": "ls"}, ka)
 check(m1["status"] == 200 and starts_with(m1["json"]["text"], "final ls"), "respuesta del agente: " + slice(m1["raw"], 0, 100))
 check(m1["json"]["agent"] == "rt-api" and m1["json"]["thread"] == "api:cliente-1", "con agente y thread")

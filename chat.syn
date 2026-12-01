@@ -474,7 +474,7 @@ task idle()
     let pending be false
     try
         each c in agents.list_children()
-            when c["status"] != "running" and not c["delivered"]
+            when get(c, "parent", "") == sid and c["status"] != "running" and not c["delivered"]
                 set pending to true
     recover err
         set pending to false
@@ -1056,7 +1056,7 @@ let running be true
 -- reinicia con input humano real (anti bucle auto-excitado, deepseek-harness)
 let followups be 0
 while running
-    let inbox be when followups < 3 then agents.parent_inbox(0, "") otherwise nothing
+    let inbox be when followups < 3 then agents.parent_inbox(0, "", sid) otherwise nothing
     let line be nothing
     when inbox != nothing
         set followups to followups + 1

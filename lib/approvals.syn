@@ -114,13 +114,16 @@ task notify(meta, links)
         give false
 
 -- espera (polling) hasta que alguien responda o venza el plazo. Devuelve true/false; sin respuesta = false.
-export task wait(id, timeout_s)
+export task wait(id, timeout_s, cancel_fn = nothing)
     require time
     let deadline be now() + timeout_s
     let answer be nothing
     while answer == nothing and now() < deadline
         observe "approval:answer:" + id as a
         set answer to a
+        when answer == nothing and cancel_fn != nothing
+            when call(cancel_fn, {})
+                set answer to "no"
         when answer == nothing
             sleep(0.5)
     let meta be meta_of(id)

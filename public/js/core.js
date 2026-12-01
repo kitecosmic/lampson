@@ -4,8 +4,24 @@ const $ = s => document.querySelector(s);
 const BASE = (location.pathname.match(/^\/w\/[^/]+/) || [''])[0];
 const WS_SLUG = BASE ? BASE.slice(3) : '';
 const log = $('#log');
-let session = new URLSearchParams(location.search).get('session') || localStorage.getItem('lampson.session') || '';
-let busy = false; let cfg = {};
+let SESSION_KEY = 'lampson.session:' + (BASE || location.pathname);
+const sessionQuery = new URLSearchParams(location.search);
+let session = sessionQuery.has('session') ? (sessionQuery.get('session') || '') : (localStorage.getItem(SESSION_KEY) || '');
+let busy = false; let cfg = {}; let sessionLoading = false;
+function scopeSessionStorage(project) {
+  if (BASE || !project) return;
+  SESSION_KEY = 'lampson.session:project:' + project;
+  const query = new URLSearchParams(location.search);
+  session = query.has('session') ? (query.get('session') || '') : (localStorage.getItem(SESSION_KEY) || '');
+}
+function selectSession(id, navigation = 'replace') {
+  session = id;
+  if (id) localStorage.setItem(SESSION_KEY, id); else localStorage.removeItem(SESSION_KEY);
+  if (navigation === 'none') return;
+  const url = new URL(location.href); url.searchParams.delete('proc');
+  if (id) url.searchParams.set('session', id); else url.searchParams.delete('session');
+  if (url.href !== location.href) history[navigation === 'push' ? 'pushState' : 'replaceState']({ session: id }, '', url);
+}
 
 // la carpeta del usuario se muestra como ~ (igual que en el inicio): el nombre de usuario no aparece al compartir
 // pantalla o grabar un video, y la ruta sigue siendo inequívoca

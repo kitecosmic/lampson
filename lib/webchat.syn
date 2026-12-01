@@ -1,0 +1,373 @@
+-- Chat web: sesión persistida antes del inicio y worker independiente de las conexiones del navegador.
+-- Input entre herramientas, aprobaciones y diario de eventos reanudable; una ejecución por sesión.
+use "./runtime.syn" as runtime
+use "./mailbox.syn" as mailbox
+use "./loop.syn" as loop
+use "./agents.syn" as agents
+use "./session.syn" as session
+use "./approvals.syn" as approvals
+use "./permission.syn" as permission
+
+export task enqueue(sid, item)
+    when not session.valid_id(sid)
+        give false
+    give mailbox.enqueue_active("web:" + sid, item)
+
+export task stop_pending(sid)
+    give length(where(mailbox.peek("web:" + sid), (it) => it["kind"] == "stop")) > 0
+
+task deliver(sobre, hooks)
+    require db(".lampson/teams.db")
+    require net
+    require net("0.0.0.0/0")
+    require net("::/0")
+    require exec
+    require judge
+    require time
+    require random
+    require file(".lampson")
+    require file(".lampson/**")
+    require file("workspace")
+    require file("workspace/**")
+    require file.read("skills")
+    require file.read("skills/**")
+    require file.read("plugins")
+    require file.read("plugins/**")
+    require file.read("agents")
+    require file.read("agents/**")
+    require file.read("memory")
+    require file.read("memory/**")
+    require env("LAMPSON_*")
+    require env("OS")
+    require secret("LAMPSON_*")
+    let o be runtime.open(sobre, hooks)
+    let sid be o["session"]
+    let k be "web:" + sid
+    let cb be hooks["on_event"]
+    let ctx be o["ctx"]
+    let opts be ctx["opts"]
+    let prev be opts["inbox_fn"]
+    task inputs(step, tag)
+        let msgs be []
+        let halt be false
+        each it in mailbox.take(k)
+            when it["kind"] == "stop"
+                set halt to true
+            otherwise
+                set msgs to append(msgs, {"role": "user", "content": it["text"], "images": it["images"]})
+                call(cb, {"kind": "user_input", "data": it, "tag": ""})
+                call(cb, {"kind": "input_applied", "data": {"id": it["id"]}, "tag": ""})
+        when length(msgs) == 0 and not halt
+            give nothing
+        give {"messages": msgs, "stop": halt}
+    task inbox(step, tag)
+        let incoming be inputs(step, tag)
+        let msgs be when incoming == nothing then [] otherwise incoming["messages"]
+        let halt be when incoming == nothing then false otherwise incoming["stop"]
+        when prev != nothing
+            let reports be call(prev, {"step": step, "tag": tag})
+            when reports != nothing
+                set msgs to msgs + reports["messages"]
+        when length(msgs) == 0 and not halt
+            give nothing
+        give {"messages": msgs, "stop": halt}
+    task final_inbox(step, tag)
+        let deadline be now() + 900
+        while true
+            let incoming be inbox(step, tag)
+            when incoming != nothing
+                give incoming
+            let children be where(agents.list_children(), (c) => get(c, "parent", "") == sid and c["status"] == "running" and not c["delivered"])
+            when length(children) == 0 or now() >= deadline
+                give inbox(step, tag)
+            sleep(0.25)
+    set opts to loop.with_final_inbox(loop.with_inbox(opts, inbox, ""))
+    -- Como Hermes/DeepSeek/OpenCode: el texto entra en el próximo paso del modelo, tras el lote.
+    -- Entre herramientas solo se consulta Detener; no se acusa una indicación como incorporada antes de tiempo.
+    task control(step, tag)
+        when stop_pending(sid)
+            give inputs(step, tag)
+        give nothing
+    set opts["control_fn"] to control
+    task stop_requested()
+        give stop_pending(sid)
+    set opts["stop_pending_fn"] to stop_requested
+    set opts["final_inbox_fn"] to final_inbox
+    set ctx["opts"] to opts
+    set o["ctx"] to ctx
+    -- start() ya guardó el primer mensaje antes de anunciar la sesión.
+    let msgs be o["messages"]
+    let system be msgs[0]
+    set system["content"] to system["content"] + "\n\n# Live web conversation\nMessages received while you work are updates to the active conversation. A status question, acknowledgement, or supplementary instruction does not cancel or replace the original task. Briefly answer side questions and continue outstanding authorized work in the same turn, without asking whether to continue. Redirect or stop only when the user actually requests that. Pending tool batches can finish before you see an update; review their results and apply new constraints to subsequent actions. Do not claim that a tool was cancelled merely because a new message arrived."
+    set msgs to [system] + slice(msgs, 1, length(msgs))
+    let result be nothing
+    let steps be 0
+    let usage be {"input": 0, "output": 0, "cached": 0}
+    let running be true
+    try
+        let cfg be ctx["cfg"]
+        call(hooks["on_start"], {"info": {"session": sid, "agent": ctx["agent"], "thread": o["thread"], "mode": o["mode"], "provider": cfg["provider"], "model": cfg["model"], "has_key": cfg["has_key"]}})
+        when o["note"] != ""
+            call(cb, {"kind": "inbox", "data": o["note"], "tag": ""})
+        when starts_with(trim(sobre["text"]), "!")
+            -- El comando lo escribió el usuario: misma autorización explícita que la puerta web original.
+            let cmd be trim(slice(trim(sobre["text"]), 1, length(trim(sobre["text"]))))
+            let tc be {"id": "user", "name": "bash", "args": {"command": cmd}}
+            set msgs to append(msgs, {"role": "assistant", "content": "", "tool_calls": [tc]})
+            call(cb, {"kind": "tool_call", "data": tc, "tag": ""})
+            let bash_tool be agents.registry_for("build")["bash"]
+            let output be call_tool(bash_tool, {"command": cmd, "timeout": 600})
+            set msgs to append(msgs, {"role": "tool", "tool_call_id": "user", "name": "bash", "content": output})
+            call(cb, {"kind": "tool_result", "data": {"call": tc, "output": output}, "tag": ""})
+            runtime.save(o, msgs)
+            set result to {"text": "", "stopped": "user_command"}
+            when mailbox.release(k)
+                set running to false
+        while running
+            set result to runtime.turn(o, msgs, "", hooks)
+            set msgs to result["messages"]
+            set steps to steps + result["steps"]
+            each field in ["input", "output", "cached"]
+                set usage[field] to usage[field] + get(result["usage"], field, 0)
+            -- Si el input llegó entre el checkpoint final y el guardado, se atiende antes de soltar la sesión.
+            -- Encolar y soltar usan el mismo lock: el mensaje se acepta aquí o el cliente recibe 409 y reenvía.
+            when mailbox.release(k)
+                set running to false
+    recover err
+        -- Un fallo libera la sesión y conserva el input que todavía esté en la cola.
+        while running
+            each it in mailbox.take(k)
+                when it["kind"] == "input"
+                    set msgs to append(msgs, {"role": "user", "content": it["text"], "images": it["images"]})
+            runtime.save(o, msgs)
+            when mailbox.release(k)
+                set running to false
+        call(cb, {"kind": "error", "data": text(err), "tag": ""})
+        set result to {"text": "", "stopped": "error: " + text(err)}
+    give {"agent": ctx["agent"], "thread": o["thread"], "session": sid, "text": result["text"], "steps": steps, "usage": usage, "stopped": result["stopped"]}
+
+-- Diario de eventos independiente de las conexiones del navegador. Un solo worker escribe por corrida.
+-- El lector nunca avanza sobre un hueco: una recarga puede repetir eventos sin duplicarlos.
+task publish(run_id, kind, data, tag)
+    let seq be state_incr("wc:seq:" + run_id, 1)
+    state_set("wc:event:" + run_id + ":" + text(seq), {"kind": kind, "data": data, "tag": tag, "run": run_id, "seq": seq})
+
+export task event_at(run_id, seq)
+    give state_get("wc:event:" + run_id + ":" + text(seq), nothing)
+
+export task run_info(run_id)
+    give state_get("wc:run:" + run_id, nothing)
+
+task purge_run(run_id)
+    let seq be state_get("wc:seq:" + run_id, 0)
+    let i be 1
+    while i <= seq
+        state_delete("wc:event:" + run_id + ":" + text(i))
+        set i to i + 1
+    state_delete("wc:seq:" + run_id)
+    state_delete("wc:run:" + run_id)
+
+export task forget(sid)
+    let run_id be state_get("wc:current:" + sid, "")
+    when run_id != ""
+        let info be run_info(run_id)
+        when info != nothing
+            when info["active"]
+                give false
+        purge_run(run_id)
+        state_delete("wc:current:" + sid)
+    give true
+
+export task status(sid)
+    let run_id be state_get("wc:current:" + sid, "")
+    when run_id == ""
+        give nothing
+    let info be run_info(run_id)
+    when info == nothing
+        give nothing
+    give {"id": run_id, "active": info["active"], "base": when info["active"] then info["base"] otherwise [], "pending": where(mailbox.peek("web:" + sid), (it) => it["kind"] == "input")}
+
+export task begin(body)
+    require db(".lampson/teams.db")
+    require net
+    require net("0.0.0.0/0")
+    require net("::/0")
+    require exec
+    require judge
+    require time
+    require random
+    require file(".lampson")
+    require file(".lampson/**")
+    require file("workspace")
+    require file("workspace/**")
+    require file.read("skills")
+    require file.read("skills/**")
+    require file.read("plugins")
+    require file.read("plugins/**")
+    require file.read("agents")
+    require file.read("agents/**")
+    require file.read("memory")
+    require file.read("memory/**")
+    require env("LAMPSON_*")
+    require env("OS")
+    require secret("LAMPSON_*")
+    let mode be lower(text(get(body, "permission", env("LAMPSON_PERMISSION", "ask"))))
+    when not contains(["ask", "yolo", "strict"], mode)
+        set mode to "ask"
+    let want be lower(text(get(body, "agent", "build")))
+    when not contains(runtime.names(), want)
+        set want to "build"
+    let images be []
+    let total be 0
+    each im in get(body, "images", [])
+        when contains(im, "data") and contains(im, "media_type")
+            set total to total + length(im["data"])
+            when total <= 5000000
+                let entry be {"media_type": text(im["media_type"]), "data": text(im["data"])}
+                when contains(im, "w") and contains(im, "h")
+                    set entry to {"media_type": entry["media_type"], "data": entry["data"], "w": floor(number(im["w"])), "h": floor(number(im["h"]))}
+                set images to append(images, entry)
+    let envelope be {"to": want, "session": text(get(body, "session", "")), "from": {"id": "", "name": "", "kind": "human"}, "text": body["message"], "images": images, "channel": "web", "meta": {}}
+    give start(envelope, {"mode": mode, "provider": lower(text(get(body, "provider", ""))), "model": text(get(body, "model", "")), "await_subagents": true})
+
+export task start(sobre, options)
+    require db(".lampson/teams.db")
+    require net
+    require net("0.0.0.0/0")
+    require net("::/0")
+    require exec
+    require judge
+    require time
+    require random
+    require file(".lampson")
+    require file(".lampson/**")
+    require file("workspace")
+    require file("workspace/**")
+    require file.read("skills")
+    require file.read("skills/**")
+    require file.read("plugins")
+    require file.read("plugins/**")
+    require file.read("agents")
+    require file.read("agents/**")
+    require file.read("memory")
+    require file.read("memory/**")
+    require env("LAMPSON_*")
+    require env("OS")
+    require secret("LAMPSON_*")
+    -- Rechazar una segunda pestaña antes de reconstruir el contexto; el lock de abajo cierra la carrera.
+    let requested be get(sobre, "session", "")
+    when requested != "" and mailbox.is_active("web:" + requested)
+        give {"ok": false, "session": requested, "error": "conversation is already running"}
+    let o be runtime.open(sobre, options)
+    let sid be o["session"]
+    let k be "web:" + sid
+    when not mailbox.begin_inline(k)
+        give {"ok": false, "session": sid, "error": "conversation is already running"}
+    -- La conversación completa vive en disco; solo la corrida reciente necesita diario de reconexión.
+    let previous be state_get("wc:current:" + sid, "")
+    when previous != ""
+        let old be run_info(previous)
+        when old != nothing
+            when not old["active"]
+                purge_run(previous)
+    let run_id be mailbox.new_id()
+    let msgs be append(o["messages"], {"role": "user", "content": sobre["text"], "images": sobre["images"]})
+    try
+        -- La sesión existe en disco ANTES de arrancar el worker o devolver su identificador.
+        runtime.save(o, msgs)
+        state_set("wc:run:" + run_id, {"session": sid, "active": true, "base": where(msgs, (m) => m["role"] != "system")})
+        state_set("wc:current:" + sid, run_id)
+        let envelope be sobre
+        set envelope["session"] to sid
+        spawn WebChatWorker with spec_json = json_encode({"run": run_id, "sobre": envelope, "options": options})
+    recover err
+        mailbox.release(k)
+        state_set("wc:run:" + run_id, {"session": sid, "active": false, "base": []})
+        raise(text(err))
+    give {"ok": true, "session": sid, "run": run_id}
+
+export task work(spec_json)
+    require db(".lampson/teams.db")
+    require net
+    require net("0.0.0.0/0")
+    require net("::/0")
+    require exec
+    require judge
+    require time
+    require random
+    require file(".lampson")
+    require file(".lampson/**")
+    require file("workspace")
+    require file("workspace/**")
+    require file.read("skills")
+    require file.read("skills/**")
+    require file.read("plugins")
+    require file.read("plugins/**")
+    require file.read("agents")
+    require file.read("agents/**")
+    require file.read("memory")
+    require file.read("memory/**")
+    require env("LAMPSON_*")
+    require env("OS")
+    require secret("LAMPSON_*")
+    let spec be json_decode(spec_json)
+    let run_id be spec["run"]
+    let sid be spec["sobre"]["session"]
+    task emit(kind, data, tag)
+        publish(run_id, kind, data, tag)
+    task on_start(info)
+        emit("session", sid, "")
+        emit("mode", {"agent": info["agent"], "permission": info["mode"], "provider": info["provider"], "model": info["model"], "has_key": info["has_key"]}, "")
+    task ask_web(name, args, why)
+        let id be approvals.open("chat", permission.describe_call(name, args), why, 180)
+        emit("approval_request", {"id": id, "name": name, "args": args, "why": why, "timeout": 180}, "")
+        let t0 be now()
+        task stopped()
+            give stop_pending(sid)
+        let ok be approvals.wait(id, 180, stopped)
+        emit("approval_result", {"id": id, "approved": ok, "timeout": (not ok) and now() - t0 >= 179}, "")
+        give ok
+    let hooks be spec["options"]
+    set hooks["on_event"] to emit
+    set hooks["on_start"] to on_start
+    set hooks["ask_fn"] to ask_web
+    let result be nothing
+    try
+        set result to deliver(spec["sobre"], hooks)
+    recover err
+        mailbox.release("web:" + sid)
+        emit("error", text(err), "")
+        set result to {"session": sid, "text": "", "steps": 0, "usage": {"input": 0, "output": 0}, "stopped": "error: " + text(err)}
+    emit("done", result, "")
+    let info be run_info(run_id)
+    set info["active"] to false
+    set info["base"] to []
+    state_set("wc:run:" + run_id, info)
+    give true
+
+agent WebChatWorker
+    require db(".lampson/teams.db")
+    require net
+    require net("0.0.0.0/0")
+    require net("::/0")
+    require exec
+    require judge
+    require time
+    require random
+    require file(".lampson")
+    require file(".lampson/**")
+    require file("workspace")
+    require file("workspace/**")
+    require file.read("skills")
+    require file.read("skills/**")
+    require file.read("plugins")
+    require file.read("plugins/**")
+    require file.read("agents")
+    require file.read("agents/**")
+    require file("memory")
+    require file("memory/**")
+    require env("LAMPSON_*")
+    require env("OS")
+    require secret("LAMPSON_*")
+    require sign("LAMPSON_TOOLS")
+    lampson_webchat_worker(spec_json)

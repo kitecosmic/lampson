@@ -128,7 +128,9 @@ textarea:focus { outline:none; }
 .crow .keys { color:var(--ink-3); font:400 10.5px/1 var(--mono); letter-spacing:.03em; }
 #send { width:34px; height:30px; padding:0; font-size:15px; display:inline-flex; align-items:center; justify-content:center; }
 #stop { color:var(--rubric); border-color:var(--rubric); display:none; height:30px; }
-form.busy #send { display:none; } form.busy #stop { display:inline-flex; align-items:center; gap:6px; }
+form.busy #stop { display:inline-flex; align-items:center; gap:6px; }
+.input-state { display:block; margin-top:6px; color:var(--ink-3); font-size:12px; }
+.input-state.failed { color:var(--rubric); }
 .hint { display:none; }
 
 @media (max-width:900px) { body { grid-template-columns:1fr; grid-template-areas:"top" "main"; } aside { display:none; } #log, form { padding-left:20px; padding-right:20px; } }

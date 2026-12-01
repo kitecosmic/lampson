@@ -38,21 +38,22 @@ task check(cond, msg)
         print("  ✓ " + msg)
 
 -- mock LLM
-let mock be proc_spawn("synsema", ["serve", "tests/mock_llm.syn"], {"stderr": "merge"})
+let mock_port be env("LAMPSON_TEST_LLM_PORT", "8765")
+let mock be proc_spawn("synsema", ["serve", "tests/mock_llm.syn", "--port", mock_port], {"stderr": "merge"})
 let up be false
 let tries be 0
 while not up and tries < 40
     sleep(0.25)
     set tries to tries + 1
     try
-        let r be http_get("http://127.0.0.1:8765/v1/models")
+        let r be http_get("http://127.0.0.1:" + mock_port + "/v1/models")
         set up to r["status"] > 0
     recover err
         set up to false
 check(up, "mock LLM arriba en :8765")
 
 let cfg be provider.config()
-check(contains(cfg["base_url"], "8765"), "provider apunta al mock: " + text(cfg["base_url"]))
+check(contains(cfg["base_url"], ":" + mock_port + "/"), "provider apunta al mock: " + text(cfg["base_url"]))
 -- arrancar sin restos de corridas anteriores (incluidos "running" fantasma de un crash)
 run("C:\\Program Files\\Git\\bin\\bash.exe", ["-c", "rm -f .lampson/agents/explore-*"], 10)
 check(length(agents.list_children()) == 0, "sin hijos al empezar")
@@ -85,6 +86,7 @@ recover err
     set bad2 to true
 check(bad2, "brief vacío → error")
 check(not contains(agents.registry_for("explore"), "delegate") and not contains(agents.registry_for("worker"), "delegate"), "los hijos no tienen delegate (profundidad 1)")
+check(not contains(agents.registry_for("worker"), "computer_use"), "worker no expone computer_use")
 
 print("delegate background: vuelve enseguida, el informe llega por el buzón del padre")
 let bg be call_tool(REG["delegate"], {"agent": "explore", "brief": "ls", "background": true})
@@ -105,6 +107,14 @@ when notice != nothing
     let bgid be last[length(last) - 1]["id"]
     check(contains(call_tool(REG["delegate"], {"action": "result", "id": bgid}), "final ls"), "action=result relee el informe")
     check(contains(call_tool(REG["delegate"], {"action": "stop", "id": bgid}), "already finished"), "stop sobre uno terminado avisa")
+
+print("informes por sesión: otra conversación no los consume y la espera no necesita input humano")
+let scoped be call_tool(REG["delegate"], {"agent": "explore", "brief": "ls scoped", "background": true, "_parent": "test-parent-a"})
+check(contains(scoped, "started sub-agent"), "hijo con sesión padre")
+check(agents.parent_inbox(0, "", "test-parent-b") == nothing, "otra sesión no recoge el informe")
+let own be agents.wait_parent_inbox(0, "", "test-parent-a", 30)
+check(own != nothing and contains(own["messages"][0], "final ls"), "el padre recibe el informe sin otro mensaje humano")
+check(agents.parent_inbox(0, "", "test-parent-a") == nothing, "informe scoped entregado una sola vez")
 
 print("el padre, vía loop.run_turn con el mock: delega → informe → texto final; y el aviso entra como turno")
 let system be {"role": "system", "content": prompt.build(agents.env_info(cfg), agents.addendum_for("build"))}

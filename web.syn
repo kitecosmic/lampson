@@ -82,6 +82,7 @@ use "./lib/runtime.syn" as runtime
 use "./lib/api.syn" as api
 use "./lib/apikeys.syn" as apikeys
 use "./lib/mailbox.syn" as mailbox
+use "./lib/webchat.syn" as webchat
 use "./lib/teamrun.syn" as teamrun
 use "./lib/teams.syn" as teams
 use "./lib/channels.syn" as channels
@@ -128,6 +129,9 @@ task lampson_subagent(spec_json)
 -- Worker del buzón de una conversación (lib/mailbox.syn): `agent MailboxWorker` solo llama tasks TOP-LEVEL; esta es su puerta
 task lampson_mailbox_worker(spec_json)
     give mailbox.work(spec_json)
+
+task lampson_webchat_worker(spec_json)
+    give webchat.work(spec_json)
 
 -- Canales en modo sin URL pública (lib/channels.syn): un agente ChannelPoller por canal; el tick lo mantiene vivo
 task lampson_channel_poller(name)
@@ -232,13 +236,21 @@ serve on 8080
         when not session.exists(params.id)
             give not_found("session not found")
         let doc be session.load(params.id)
+        when get(doc["meta"], "project", memo.slug()) != memo.slug()
+            give not_found("session not found in this workspace")
+        let active be webchat.status(params.id)
+        let run be nothing
         let visible be where(doc["messages"], (m) => m["role"] != "system")
-        give {"id": doc["id"], "updated": doc["updated"], "meta": doc["meta"], "messages": visible}
+        when active != nothing
+            set run to {"id": active["id"], "active": active["active"], "pending": active["pending"]}
+            when active["active"]
+                set visible to active["base"]
+        give {"id": doc["id"], "updated": doc["updated"], "meta": doc["meta"], "messages": visible, "run": run}
 
     route "GET /w/:slug/api/config" requires auth
         private
         let cfg be provider.config()
-        give {"provider": cfg["provider"], "model": cfg["model"], "wire": cfg["wire"], "vision": provider.supports_vision(cfg), "providers": provider.providers(), "configured": provider.configured(), "permission": lower(env("LAMPSON_PERMISSION", "ask")), "agents": agents.names(), "workspace": env("LAMPSON_WORKSPACE", "./workspace"), "profiles": agents.PROFILES}
+        give {"provider": cfg["provider"], "model": cfg["model"], "wire": cfg["wire"], "vision": provider.supports_vision(cfg), "providers": provider.providers(), "configured": provider.configured(), "permission": lower(env("LAMPSON_PERMISSION", "ask")), "agents": agents.names(), "workspace": env("LAMPSON_WORKSPACE", "./workspace"), "project": memo.slug(), "profiles": agents.PROFILES}
 
     -- proveedor/modelo por defecto y API keys → .lampson/config.json (local). La key nunca vuelve al cliente.
     route "POST /w/:slug/api/settings" requires auth
@@ -259,6 +271,8 @@ serve on 8080
         private
         expect body {id: text}
         let b be json of request
+        when not webchat.forget(text(b["id"]))
+            give fail(409, "stop this conversation before deleting it")
         give {"result": session.delete(text(b["id"]))}
 
     route "GET /w/:slug/api/tree" requires auth
@@ -719,73 +733,97 @@ serve on 8080
         let n be when contains(query, "tail") then floor(number(query.tail)) otherwise 300
         give {"id": query.id, "log": schedule.log_tail(query.id, n), "task": schedule.get(query.id)}
 
+    route "POST /w/:slug/api/chat/input" requires auth
+        private
+        expect body {session: text, message: text, id: text}
+        let b be json of request
+        when not matches(b["id"], "[A-Za-z0-9_-]{1,96}")
+            give fail(400, "invalid input id")
+        let images be []
+        let total be 0
+        each im in get(b, "images", [])
+            when contains(im, "data") and contains(im, "media_type")
+                set total to total + length(im["data"])
+                when total <= 5000000
+                    set images to append(images, {"media_type": text(im["media_type"]), "data": text(im["data"])})
+        when not webchat.enqueue(b["session"], {"kind": "input", "id": b["id"], "text": b["message"], "images": images})
+            give fail(409, "conversation is idle; send this message through /api/chat")
+        give respond(json_encode({"ok": true, "id": b["id"], "status": "queued"}), "application/json", 202)
+
+    route "POST /w/:slug/api/chat/stop" requires auth
+        private
+        expect body {session: text}
+        let b be json of request
+        let active be webchat.enqueue(b["session"], {"kind": "stop"})
+        give {"ok": true, "active": active}
+
+    route "POST /w/:slug/api/chat/start" requires auth
+        private
+        expect body {message: text}
+        state_set("lampson:last_used", now())
+        let started be webchat.begin(json of request)
+        when not started["ok"]
+            give fail(409, started["error"])
+        give respond(json_encode(started), "application/json", 202)
+
+    route "GET /w/:slug/api/chat/events" requires auth
+        private
+        let sid be get(query, "session", "")
+        let run_id be get(query, "run", "")
+        let info be webchat.run_info(run_id)
+        let valid be false
+        when info != nothing
+            set valid to info["session"] == sid and session.exists(sid)
+        let cursor be max(0, floor(number(get(query, "after", "0"))))
+        stream
+            when not valid
+                send {"kind": "run_missing", "data": sid} as "event"
+            otherwise
+                let deadline be now() + 900
+                let finished be false
+                while not finished and now() < deadline
+                    let ev be webchat.event_at(run_id, cursor + 1)
+                    when ev != nothing
+                        set cursor to cursor + 1
+                        send ev as "event"
+                        when ev["kind"] == "done"
+                            set finished to true
+                    otherwise
+                        let current be webchat.run_info(run_id)
+                        let alive be when current == nothing then false otherwise current["active"]
+                        when not alive
+                            set finished to true
+                        otherwise
+                            sleep(0.1)
+
     route "POST /w/:slug/api/chat" requires auth
         private
         expect body {message: text}
-        let b be json of request
-        let message be b["message"]
-        let sid be when contains(b, "session") then text(b["session"]) otherwise ""
-        let want be when contains(b, "agent") then lower(text(b["agent"])) otherwise "build"
-        let mode be when contains(b, "permission") then lower(text(b["permission"])) otherwise lower(env("LAMPSON_PERMISSION", "ask"))
-        when mode != "ask" and mode != "yolo" and mode != "strict"
-            set mode to "ask"
-        let pname be when contains(b, "provider") then lower(text(b["provider"])) otherwise ""
-        let pmodel be when contains(b, "model") then text(b["model"]) otherwise ""
         state_set("lampson:last_used", now())
+        let started be webchat.begin(json of request)
         stream
-            -- el runtime (lib/runtime.syn) ya traza cada evento en .lampson/trace/<sid>.log: acá solo se reenvían por SSE
-            task emit(kind, data, tag)
-                send {"kind": kind, "data": data, "tag": tag} as "event"
-            -- aprobación humana: la cola de lib/approvals.syn (id + token) — la UI responde por SSE/POST /api/approve,
-            -- y si hay webhook/LAMPSON_PUBLIC_URL también llega un link al canal del usuario (aprobar desde el móvil)
-            task ask_web(name, args, why)
-                let id be approvals.open("chat", permission.describe_call(name, args), why, APPROVAL_TIMEOUT)
-                send {"kind": "approval_request", "data": {"id": id, "name": name, "args": args, "why": why, "timeout": APPROVAL_TIMEOUT}} as "event"
-                let t0 be now()
-                let ok be approvals.wait(id, APPROVAL_TIMEOUT)
-                send {"kind": "approval_result", "data": {"id": id, "approved": ok, "timeout": (not ok) and now() - t0 >= APPROVAL_TIMEOUT - 1}} as "event"
-                give ok
-            task on_start(info)
-                set sid to info["session"]
-                send {"kind": "session", "data": sid} as "event"
-                send {"kind": "mode", "data": {"agent": info["agent"], "permission": info["mode"], "provider": info["provider"], "model": info["model"], "has_key": info["has_key"]}} as "event"
-            -- worker es interno de delegate: por la API tampoco se elige como agente de sesión
-            when not contains(runtime.names(), want)
-                set want to "build"
-            let sobre be {"to": want, "session": sid, "from": {"id": "", "name": "", "kind": "human"}, "text": message, "images": [], "channel": "web", "meta": {}}
-            let hooks be {"mode": mode, "provider": pname, "model": pmodel, "ask_fn": ask_web, "on_event": emit, "on_start": on_start}
-            when starts_with(trim(message), "!")
-                -- comando del USUARIO: sin política de permisos, salida al contexto; el modelo no interviene
-                let o be runtime.open(sobre, hooks)
-                let cfg be o["ctx"]["cfg"]
-                on_start({"session": o["session"], "agent": o["ctx"]["agent"], "thread": o["thread"], "mode": o["mode"], "provider": cfg["provider"], "model": cfg["model"], "has_key": cfg["has_key"]})
-                when o["note"] != ""
-                    trace.event(sid, "inbox", o["note"], "")
-                    send {"kind": "inbox", "data": o["note"], "tag": ""} as "event"
-                let cmd be trim(slice(trim(message), 1, length(trim(message))))
-                let bash_tool be agents.registry_for("build")["bash"]
-                send {"kind": "tool_call", "data": {"id": "user", "name": "bash", "args": {"command": cmd}}} as "event"
-                let out be call_tool(bash_tool, {"command": cmd, "timeout": 600})
-                send {"kind": "tool_result", "data": {"call": {"id": "user", "name": "bash", "args": {"command": cmd}}, "output": out}} as "event"
-                let messages be append(o["messages"], {"role": "user", "content": "[The user ran this command in the shell themselves]\n$ " + cmd + "\n" + tools.truncate(out, 6000)})
-                runtime.save(o, messages)
-                send {"kind": "done", "data": {"text": "", "steps": 0, "usage": {"input": 0, "output": 0}, "stopped": "user_command", "session": sid}} as "event"
+            when not started["ok"]
+                send {"kind": "error", "data": started["error"]} as "event"
+                send {"kind": "done", "data": {"session": started["session"], "text": "", "steps": 0, "usage": {"input": 0, "output": 0}, "stopped": "busy"}} as "event"
             otherwise
-                -- imágenes pegadas en la UI: [{media_type, data(base64)}] — el cliente ya las redujo; tope 5 MB por mensaje
-                let images be []
-                when contains(b, "images")
-                    let total be 0
-                    each im in b["images"]
-                        when contains(im, "data") and contains(im, "media_type")
-                            set total to total + length(im["data"])
-                            when total <= 5000000
-                                let entry be {"media_type": text(im["media_type"]), "data": text(im["data"])}
-                                when contains(im, "w") and contains(im, "h")
-                                    set entry to {"media_type": text(im["media_type"]), "data": text(im["data"]), "w": floor(number(im["w"])), "h": floor(number(im["h"]))}
-                                set images to append(images, entry)
-                set sobre["images"] to images
-                let result be runtime.deliver(sobre, hooks)
-                send {"kind": "done", "data": {"text": result["text"], "steps": result["steps"], "usage": result["usage"], "stopped": result["stopped"], "session": result["session"]}} as "event"
+                let run_id be started["run"]
+                let cursor be 0
+                let finished be false
+                let deadline be now() + 900
+                while not finished and now() < deadline
+                    let ev be webchat.event_at(run_id, cursor + 1)
+                    when ev != nothing
+                        set cursor to cursor + 1
+                        send ev as "event"
+                        when ev["kind"] == "done"
+                            set finished to true
+                    otherwise
+                        let current be webchat.run_info(run_id)
+                        let alive be when current == nothing then false otherwise current["active"]
+                        when not alive
+                            set finished to true
+                        otherwise
+                            sleep(0.1)
 
     -- ---------- API /v1 para apps (lib/api.syn · spec/engine.md fase 2) ----------
     -- Sin `requires auth`: bajo el hub todo llega por loopback y check_client lo daría por bueno. La API exige SIEMPRE

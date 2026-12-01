@@ -13,6 +13,8 @@
 --              al modelo. Es el buzón: al padre le trae los avisos de subagentes terminados; al hijo, los
 --              `steer` del padre y la orden de `stop` (que corta el turno devolviendo lo parcial).
 --              Los avisos entran como mensajes `user` nuevos, nunca se muta el contexto pasado (cache intacto).
+--   control_fn : input humano entre herramientas. Un mensaje normal no cancela las llamadas ya solicitadas;
+--              solo stop omite las restantes. Los mensajes entran tras cerrar el lote de resultados.
 --
 -- Garantías (las mismas que documenta llm.md de Synsema):
 --   * Solo se ejecutan tools del allow-list (registry). Un nombre alucinado → error devuelto al modelo.
@@ -369,6 +371,11 @@ task execute(tc, opts, on_event)
     -- (salvo que haya dicho «solo esta vez»)
     when grant and not once
         worktree.grant_integration(seat)
+    -- Una aprobación puede haber esperado al humano: comprobar de nuevo antes de iniciar la operación.
+    let stop_pending_fn be get(opts, "stop_pending_fn", nothing)
+    when stop_pending_fn != nothing
+        when call(stop_pending_fn, {})
+            give "NOT RUN: stop was requested before this operation started."
     emit(on_event, "busy", {"label": permission.describe_call(name, args), "kind": "tool", "name": name}, tag)
     -- su copia: las tools de archivos y bash operan ahí; los paths que ve el modelo son relativos a ella
     when wroot != "" and (name == "bash" or name == "process" or contains(worktree.FILE_TOOLS, name))
@@ -391,6 +398,11 @@ task execute(tc, opts, on_event)
         -- funciones de la app en modo servidor (lib/remotetools.syn): POST firmado a tools_url, bajo sandbox under
         otherwise when registry[name] == remotetools.MARK
             set out to text(remotetools.call(name, args, when contains(opts, "tool_ctx") then opts["tool_ctx"] otherwise {}, when contains(opts, "remote_tools") then opts["remote_tools"] otherwise nothing))
+        -- La sesión padre es contexto de confianza; el modelo no puede elegir otro destinatario del informe.
+        otherwise when name == "delegate"
+            let dargs be args
+            set dargs["_parent"] to get(opts, "parent_session", "")
+            set out to text(call_tool(registry[name], dargs))
         -- equipos: send/board saben quién llama por opts.agent_id (el modelo no lo elige: se pisa lo que mande)
         otherwise when name == "send" or name == "board" or name == "objective"
             let targs be args
@@ -404,6 +416,17 @@ task execute(tc, opts, on_event)
     emit(on_event, "idle", nothing, tag)
     when wroot != ""
         set out to replace(out, wroot + "/", "")
+    give out
+
+-- El buzón admite avisos de texto y mensajes de usuario con imágenes, sin mutar contexto anterior.
+task add_inbox(msgs, incoming, on_event, tag)
+    let out be msgs
+    each m in incoming["messages"]
+        when type_of(m) == "map"
+            set out to append(out, {"role": "user", "content": m["content"], "images": get(m, "images", [])})
+        otherwise
+            emit(on_event, "inbox", m, tag)
+            set out to append(out, {"role": "user", "content": m})
     give out
 
 export task run_turn(cfg, messages, opts, on_event)
@@ -454,11 +477,9 @@ export task run_turn(cfg, messages, opts, on_event)
         when opts["inbox_fn"] != nothing
             let inb be call(opts["inbox_fn"], {"step": steps, "tag": tag})
             when inb != nothing
-                each m in inb["messages"]
-                    emit(on_event, "inbox", m, tag)
-                    set msgs to append(msgs, {"role": "user", "content": m})
+                set msgs to add_inbox(msgs, inb, on_event, tag)
                 when inb["stop"]
-                    emit(on_event, "error", "stopped by the parent agent", tag)
+                    emit(on_event, "inbox", "detenido al terminar la operación en curso", tag)
                     give {"messages": msgs, "text": final_text, "steps": steps, "usage": usage, "stopped": "stopped"}
         -- último paso: sin tools + instrucción explícita → respuesta final (truco de llm.md: catálogo vacío)
         -- presupuesto de tokens (visto 2026-08-28: 16 pasos leyendo 30 archivos, 420k tokens, 0 ediciones):
@@ -510,71 +531,97 @@ export task run_turn(cfg, messages, opts, on_event)
             when r["reasoning"] != ""
                 set assistant["reasoning"] to r["reasoning"]
         set msgs to append(msgs, assistant)
-        when clean_text != ""
+        when clean_text != "" and length(calls) > 0
             emit(on_event, "assistant", clean_text, tag)
         -- buzón de conversación (opts.inbox_final): si mientras el modelo escribía la respuesta llegaron mensajes
         -- nuevos, esa respuesta ya está vieja (visto 2026-10-16: «soy Lucía» llegó a mitad de turno y salió «decime
         -- tu nombre»). Se descarta el borrador, entran los mensajes y el modelo responde de nuevo — un paso más.
         let late be nothing
         when length(calls) == 0 and not last_step and contains(opts, "inbox_final") and opts["inbox_final"] == true and opts["inbox_fn"] != nothing
-            set late to call(opts["inbox_fn"], {"step": steps, "tag": tag})
-        when late != nothing and length(late["messages"]) > 0
+            let final_inbox be get(opts, "final_inbox_fn", opts["inbox_fn"])
+            set late to call(final_inbox, {"step": steps, "tag": tag})
+        when late != nothing and late["stop"]
+            set msgs to slice(msgs, 0, length(msgs) - 1)
+            set msgs to add_inbox(msgs, late, on_event, tag)
+            give {"messages": msgs, "text": "", "steps": steps, "usage": usage, "stopped": "stopped"}
+        otherwise when late != nothing and length(late["messages"]) > 0
             set msgs to slice(msgs, 0, length(msgs) - 1)
             emit(on_event, "inbox", "llegaron mensajes mientras respondía: rehago la respuesta", tag)
-            each m in late["messages"]
-                emit(on_event, "inbox", m, tag)
-                set msgs to append(msgs, {"role": "user", "content": m})
+            set msgs to add_inbox(msgs, late, on_event, tag)
         otherwise when length(calls) == 0
+            when clean_text != ""
+                emit(on_event, "assistant", clean_text, tag)
             set final_text to clean_text
             give {"messages": msgs, "text": final_text, "steps": steps, "usage": usage, "stopped": when over_budget then "budget" otherwise (when last_step then "max_steps" otherwise "done")}
+        let steering be nothing
         each tc in calls
-            emit(on_event, "tool_call", tc, tag)
-            -- repetición: misma tool + mismos args (JSON canónico); 3 y 5 → recordatorio en el resultado; 8 → rechazo
-            let sig be tc["name"] + " " + canon(tc["args"])
-            set repeats to when sig == last_sig then repeats + 1 otherwise 1
-            set last_sig to sig
-            let out be ""
-            let ex be explore_verdict(explore_streak, tc["name"], cap)
-            set explore_streak to ex["streak"]
-            when repeats >= REPEAT_HARD
-                set out to "ERROR: you already called " + tc["name"] + " with these exact arguments " + text(repeats) + " times in a row. The result will not change; try a different approach or report the problem."
-                emit(on_event, "tool_denied", {"call": tc, "reason": "repeated call (" + text(repeats) + "x)"}, tag)
-            otherwise when ex["refuse"]
-                set out to "ERROR: exploration cap reached — " + text(explore_streak) + " read-only calls in a row (read/ls/find/grep) without a single change. Reading more will not help. Do one of: (1) edit/write the files you already read; (2) run a command (bash/process) that moves the task; (3) delegate ONE focused question to an `explore` sub-agent; (4) tell the user what you need. read/ls/find/grep/fetch are refused until you do."
-                emit(on_event, "tool_denied", {"call": tc, "reason": "exploration cap (" + text(explore_streak) + " read-only calls without acting)"}, tag)
-            otherwise when contains(READ_ONLY_TOOLS, tc["name"]) and reads_total >= turn_cap
-                set out to "ERROR: this turn already made " + text(reads_total) + " read-only calls (limit " + text(turn_cap) + "). Everything you read is in your context. Act on it now (edit/write/run), delegate ONE focused question to an `explore` sub-agent, or report to the user."
-                emit(on_event, "tool_denied", {"call": tc, "reason": "read-only calls per turn (" + text(reads_total) + ")"}, tag)
-            otherwise
-                set out to spill(tc["name"], safe_id(tc["id"], steps), execute(tc, opts, on_event))
-                when contains(READ_ONLY_TOOLS, tc["name"])
-                    set reads_total to reads_total + 1
-                    let rk be tc["name"] + " " + canon(tc["args"])
-                    let h be decode(sha256(out), "hex")
-                    when contains(seen_reads, rk) and seen_reads[rk]["hash"] == h and not starts_with(out, "ERROR")
-                        set out to "[unchanged: identical to your " + tc["name"] + " at step " + text(seen_reads[rk]["step"]) + " this turn — the content is already in your context above; do not re-read files you already have]"
-                        emit(on_event, "inbox", "lectura repetida (" + tc["name"] + " " + one_line_args(tc["args"]) + "): recibo en vez de re-enviar el contenido", tag)
+            -- Recoger input sin descartar el plan existente. Solo Detener cancela acciones pendientes.
+            let halted be when steering == nothing then false otherwise steering["stop"]
+            when not halted and get(opts, "control_fn", nothing) != nothing
+                let incoming be call(opts["control_fn"], {"step": steps, "tag": tag})
+                when incoming != nothing
+                    when steering == nothing
+                        set steering to incoming
                     otherwise
-                        set seen_reads[rk] to {"hash": h, "step": steps}
-                when contains(REPEAT_TIERS, repeats)
-                    set out to out + repeat_note(tc, repeats)
-                when ex["note"] != ""
-                    set out to out + ex["note"]
-                    emit(on_event, "inbox", "tope de exploración a la mitad (" + text(explore_streak) + "/" + text(cap) + " lecturas seguidas sin actuar): aviso al modelo", tag)
-            -- solo cuentan los errores REALES de la tool; los rechazos del harness (tope de lecturas,
-            -- repeticiones) ya castigan con el rechazo y no deben además cortar el turno
-            when (starts_with(out, "ERROR") or starts_with(out, "DENIED")) and not starts_with(out, "ERROR: exploration cap") and not starts_with(out, "ERROR: this turn already made") and not starts_with(out, "ERROR: you already called")
-                set errors to errors + 1
-            emit(on_event, "tool_result", {"call": tc, "output": out}, tag)
-            set msgs to append(msgs, tool_result_msg(tc, out))
-            -- captura de pantalla pendiente (computer_use): adjunta como imagen si el proveedor tiene visión
-            observe "computer:screenshot" as shot
-            when shot != nothing
-                share nothing as "computer:screenshot"
-                when provider.supports_vision(cfg)
-                    set msgs to drop_old_screenshots(msgs)
-                    set msgs to append(msgs, {"role": "user", "content": SHOT_PREFIX + shot["label"] + ". Look at it, then continue the task.", "images": shot["images"]})
-                    emit(on_event, "inbox", "captura de pantalla adjunta al modelo (" + shot["label"] + ")", tag)
+                        set steering to {"messages": steering["messages"] + incoming["messages"], "stop": incoming["stop"]}
+            let stop_requested be when steering == nothing then false otherwise steering["stop"]
+            when stop_requested
+                let skipped be "NOT RUN: the user requested Stop before this tool started."
+                emit(on_event, "tool_skipped", {"call": tc, "reason": skipped}, tag)
+                set msgs to append(msgs, tool_result_msg(tc, skipped))
+            otherwise
+                emit(on_event, "tool_call", tc, tag)
+                -- repetición: misma tool + mismos args (JSON canónico); 3 y 5 → recordatorio en el resultado; 8 → rechazo
+                let sig be tc["name"] + " " + canon(tc["args"])
+                set repeats to when sig == last_sig then repeats + 1 otherwise 1
+                set last_sig to sig
+                let out be ""
+                let ex be explore_verdict(explore_streak, tc["name"], cap)
+                set explore_streak to ex["streak"]
+                when repeats >= REPEAT_HARD
+                    set out to "ERROR: you already called " + tc["name"] + " with these exact arguments " + text(repeats) + " times in a row. The result will not change; try a different approach or report the problem."
+                    emit(on_event, "tool_denied", {"call": tc, "reason": "repeated call (" + text(repeats) + "x)"}, tag)
+                otherwise when ex["refuse"]
+                    set out to "ERROR: exploration cap reached — " + text(explore_streak) + " read-only calls in a row (read/ls/find/grep) without a single change. Reading more will not help. Do one of: (1) edit/write the files you already read; (2) run a command (bash/process) that moves the task; (3) delegate ONE focused question to an `explore` sub-agent; (4) tell the user what you need. read/ls/find/grep/fetch are refused until you do."
+                    emit(on_event, "tool_denied", {"call": tc, "reason": "exploration cap (" + text(explore_streak) + " read-only calls without acting)"}, tag)
+                otherwise when contains(READ_ONLY_TOOLS, tc["name"]) and reads_total >= turn_cap
+                    set out to "ERROR: this turn already made " + text(reads_total) + " read-only calls (limit " + text(turn_cap) + "). Everything you read is in your context. Act on it now (edit/write/run), delegate ONE focused question to an `explore` sub-agent, or report to the user."
+                    emit(on_event, "tool_denied", {"call": tc, "reason": "read-only calls per turn (" + text(reads_total) + ")"}, tag)
+                otherwise
+                    set out to spill(tc["name"], safe_id(tc["id"], steps), execute(tc, opts, on_event))
+                    when contains(READ_ONLY_TOOLS, tc["name"])
+                        set reads_total to reads_total + 1
+                        let rk be tc["name"] + " " + canon(tc["args"])
+                        let h be decode(sha256(out), "hex")
+                        when contains(seen_reads, rk) and seen_reads[rk]["hash"] == h and not starts_with(out, "ERROR")
+                            set out to "[unchanged: identical to your " + tc["name"] + " at step " + text(seen_reads[rk]["step"]) + " this turn — the content is already in your context above; do not re-read files you already have]"
+                            emit(on_event, "inbox", "lectura repetida (" + tc["name"] + " " + one_line_args(tc["args"]) + "): recibo en vez de re-enviar el contenido", tag)
+                        otherwise
+                            set seen_reads[rk] to {"hash": h, "step": steps}
+                    when contains(REPEAT_TIERS, repeats)
+                        set out to out + repeat_note(tc, repeats)
+                    when ex["note"] != ""
+                        set out to out + ex["note"]
+                        emit(on_event, "inbox", "tope de exploración a la mitad (" + text(explore_streak) + "/" + text(cap) + " lecturas seguidas sin actuar): aviso al modelo", tag)
+                -- solo cuentan los errores REALES de la tool; los rechazos del harness (tope de lecturas,
+                -- repeticiones) ya castigan con el rechazo y no deben además cortar el turno
+                when (starts_with(out, "ERROR") or starts_with(out, "DENIED")) and not starts_with(out, "ERROR: exploration cap") and not starts_with(out, "ERROR: this turn already made") and not starts_with(out, "ERROR: you already called")
+                    set errors to errors + 1
+                emit(on_event, "tool_result", {"call": tc, "output": out}, tag)
+                set msgs to append(msgs, tool_result_msg(tc, out))
+                -- captura de pantalla pendiente (computer_use): adjunta como imagen si el proveedor tiene visión
+                observe "computer:screenshot" as shot
+                when shot != nothing
+                    share nothing as "computer:screenshot"
+                    when provider.supports_vision(cfg)
+                        set msgs to drop_old_screenshots(msgs)
+                        set msgs to append(msgs, {"role": "user", "content": SHOT_PREFIX + shot["label"] + ". Look at it, then continue the task.", "images": shot["images"]})
+                        emit(on_event, "inbox", "captura de pantalla adjunta al modelo (" + shot["label"] + ")", tag)
+        when steering != nothing
+            -- Cada tool_call conserva su resultado (también las omitidas); después entra el mensaje del usuario.
+            set msgs to add_inbox(msgs, steering, on_event, tag)
+            when steering["stop"]
+                give {"messages": msgs, "text": "", "steps": steps, "usage": usage, "stopped": "stopped"}
         when errors >= MAX_ERRORS_PER_TURN
             set msgs to append(msgs, {"role": "user", "content": "[harness] Too many tool errors this turn. Stop calling tools and report what happened."})
             emit(on_event, "busy", {"label": "pensando", "kind": "llm"}, tag)

@@ -1,7 +1,7 @@
 // sessions.js — sesiones: las últimas 4 en el panel, «ver todas» abre el Panel (browse) con búsqueda en
 // títulos y contenido (GET /api/sessions/search?q=) y una previsualización de la conversación; traza.
-function forgetSession(id) { if (id === session) { session = ''; localStorage.removeItem('lampson.session'); log.innerHTML = ''; showPane('log'); empty(); } }
-async function deleteSession(id) { await api(BASE + '/api/sessions/delete', { id }); forgetSession(id); loadSessions(); }
+function forgetSession(id) { if (id === session) newConversation('replace'); }
+async function deleteSession(id) { if (busy && id === session) return; await api(BASE + '/api/sessions/delete', { id }); forgetSession(id); loadSessions(); }
 // etiqueta corta de una sesión: la hora HHMMSS de su id (YYYYMMDD-HHMMSS, o YYYYMMDD-HHMMSS-NNNN las del runtime)
 function sessionLabel(id) { const m = /^\d{8}-(\d{6})/.exec(id); return m ? m[1] : id.slice(-6); }
 async function loadSessions() {
@@ -48,23 +48,44 @@ function openSessionsPanel() {
     }
   });
 }
-async function openSession(id) {
-  session = id; localStorage.setItem('lampson.session', id); log.innerHTML = ''; log.classList.remove('hero'); showPane('log'); loadTodo();
-  const r = await fetch(BASE + '/api/sessions/' + id); if (!r.ok) { session = ''; empty(); return loadSessions(); }
-  const d = await r.json();
+let sessionLoadVersion = 0;
+function paintSessionMessages(messages) {
   const queue = []; // pasos sin resultado todavía, en orden (varias tool calls por turno)
-  for (const m of d.messages) {
+  for (const m of messages) {
     // los avisos del harness viajan con role user (lo exige el wire) pero no los escribió el usuario:
     // al recargar se muestran como meta (✉), igual que en vivo — nunca con la etiqueta "vos"
     if (m.role === 'user') { queue.length = 0; const t = String(m.content || ''); if (t.startsWith('[harness]') || t.startsWith('[Context compacted')) add('meta', '✉ ' + esc(t.split('\n')[0].slice(0, 160))); else add('user', esc(m.content) + imagesHtml(m.images)); }
     else if (m.role === 'assistant') { if (m.content) add('assistant', md(m.content)); for (const c of (m.tool_calls || [])) { const el = add('step', `<span class="ic">⚙</span>${cmdHtml(describe(c))}`); wireMore(el); queue.push(el); } }
-    else if (m.role === 'tool') { const out = String(m.content); const bad = /^(ERROR|DENIED)/.test(out); const el = queue.shift() || add('step', '<span class="ic">→</span>'); const ic = el.querySelector('.ic'); if (ic) { ic.textContent = bad ? '✗' : '✓'; ic.className = 'ic ' + (bad ? 'bad' : 'ok'); } el.insertAdjacentHTML('beforeend', `<details><summary class="${bad ? 'bad' : ''}">${esc(out.split('\n')[0].slice(0, 140))} <span style="color:var(--ink-3)">(${out.length} chars)</span></summary><pre>${esc(out)}</pre></details>`); }
+    else if (m.role === 'tool') { const out = String(m.content); const bad = /^(ERROR|DENIED)/.test(out); const skipped = /^NOT RUN:/.test(out); const el = queue.shift() || add('step', '<span class="ic">→</span>'); const ic = el.querySelector('.ic'); if (ic) { ic.textContent = skipped ? '↷' : (bad ? '✗' : '✓'); ic.className = 'ic ' + (bad ? 'bad' : 'ok'); } el.insertAdjacentHTML('beforeend', `<details><summary class="${bad ? 'bad' : ''}">${esc(out.split('\n')[0].slice(0, 140))} <span style="color:var(--ink-3)">(${out.length} chars)</span></summary><pre>${esc(out)}</pre></details>`); }
   }
-  loadSessions();
 }
+function newConversation(navigation = 'push') {
+  sessionLoadVersion++; detachChat(); sessionLoading = false; $('#send').disabled = false;
+  selectSession('', navigation); log.innerHTML = ''; showPane('log'); empty(); loadSessions(); loadTodo();
+}
+async function openSession(id, navigation = 'push') {
+  if (!id) { newConversation(navigation); return; }
+  const version = ++sessionLoadVersion;
+  detachChat(); selectSession(id, navigation); log.innerHTML = ''; log.classList.remove('hero'); showPane('log');
+  sessionLoading = true; $('#send').disabled = true;
+  const loading = add('working', '<span class="dot"></span><span>cargando conversación…</span>');
+  try {
+    const r = await fetch(BASE + '/api/sessions/' + encodeURIComponent(id));
+    if (version !== sessionLoadVersion) return;
+    if (r.status === 404) { newConversation('replace'); return; }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json(); if (version !== sessionLoadVersion) return;
+    loading.remove(); paintSessionMessages(d.messages || []); loadTodo(); loadSessions();
+    sessionLoading = false; $('#send').disabled = false;
+    if (d.run && d.run.active) attachChat(id, d.run.id, d.run.pending || []);
+  } catch (e) { if (version === sessionLoadVersion) add('meta', 'No se pudo abrir la conversación: ' + esc(e.message)); }
+  finally { loading.remove(); if (version === sessionLoadVersion) { sessionLoading = false; $('#send').disabled = false; } }
+}
+
 // objetivos y equipos: su pantalla propia (public/teams.html)
 $('#teamsBtn').onclick = () => { location.href = BASE + '/equipos'; };
-$('#new').onclick = () => { session = ''; localStorage.removeItem('lampson.session'); log.innerHTML = ''; showPane('log'); empty(); loadSessions(); loadTodo(); };
+$('#new').onclick = () => newConversation();
+window.addEventListener('popstate', () => openSession(new URLSearchParams(location.search).get('session') || '', 'none'));
 // traza legible de una sesión (.lampson/trace/<sid>.log)
 async function openTrace(id) {
   procOpen = null; agentOpen = null;

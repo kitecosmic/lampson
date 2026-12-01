@@ -65,6 +65,12 @@ try {
     # API /v1 (keys, JSON, SSE, callback firmado) contra web.syn de verdad en :47990
     synsema run api_test.syn
     if ($LASTEXITCODE -ne 0) { $code = 1 }
+    node tests/chat_composer_test.mjs
+    if ($LASTEXITCODE -ne 0) { $code = 1 }
+    node tests/session_navigation_test.mjs
+    if ($LASTEXITCODE -ne 0) { $code = 1 }
+    node tests/webchat_test.mjs
+    if ($LASTEXITCODE -ne 0) { $code = 1 }
     # el SDK de JavaScript (sdk/), modo local (run.syn --stdio) y modo servidor (web.syn en :47996)
     node tests/sdk_test.mjs
     if ($LASTEXITCODE -ne 0) { $code = 1 }

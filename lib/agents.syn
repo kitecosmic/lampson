@@ -61,13 +61,13 @@ export let PROFILES be {
         "addendum": "You are an EXPLORER: read-only. Locate the code relevant to the question (files, functions, line numbers) and report it concisely with paths and short excerpts. Do not propose changes."
     },
     "worker": {
-        "tools": ["read", "write", "edit", "ls", "find", "grep", "lsp", "fetch", "bash", "process", "memory", "todo", "skill", "computer_use"],
+        "tools": ["read", "write", "edit", "ls", "find", "grep", "lsp", "fetch", "bash", "process", "memory", "todo", "skill"],
         "steps": 40,
         "addendum": "You are a WORKER sub-agent: implement exactly the scoped task you were given (read, edit, run tests), then report what you changed (files) and how you verified it. Stay inside the scope; if something outside it is needed, report it instead of doing it."
     }
 }
 
-let CHILD_NOTE be "\n\n# Sub-agent rules\n- You are a delegated sub-agent. Your permission scope was fixed when you started and you cannot ask the user: a denied action stays denied — do not retry it; state the limitation in your report so the delegating agent can handle it.\n- Your final message is your REPORT: concrete, with paths and line numbers (or test output) the parent can verify. No questions."
+let CHILD_NOTE be "\n\n# Sub-agent rules\n- Computer use is reserved for the main agent. If your task needs it, report that requirement to your parent; do not try to bypass the restriction.\n- You are a delegated sub-agent. Your permission scope was fixed when you started and you cannot ask the user: a denied action stays denied — do not retry it; state the limitation in your report so the delegating agent can handle it.\n- Your final message is your REPORT: concrete, with paths and line numbers (or test output) the parent can verify. No questions."
 
 -- perfiles que el usuario puede elegir (selector web, /agent). `worker` es interno: el perfil de los
 -- subagentes que `build` lanza con delegate (sin delegate ni mcp para que un hijo no delegue a su vez).
@@ -94,7 +94,7 @@ export task addendum_for(name)
 task mcp_readonly_only(name)
     give not (name == "build" or name == "worker")
 
--- tools del perfil que entran de verdad: computer_use está en build/worker pero solo cuando el usuario la
+-- tools del perfil que entran de verdad: computer_use está en build pero solo cuando el usuario la
 -- encendió y el driver existe (lib/computer.syn) — si no, el modelo ni la ve
 export task tool_names(p)
     require exec
@@ -227,12 +227,12 @@ export task child_inbox(step, tag)
     give nothing
 
 -- buzón del padre: hijos en background terminados y no entregados
-export task parent_inbox(step, tag)
+export task parent_inbox(step, tag, parent = nothing)
     require file(".lampson")
     require file(".lampson/**")
     let msgs be []
     each c in list_children()
-        when c["status"] != "running" and not c["delivered"]
+        when get(c, "parent", "") == (when parent == nothing then "" otherwise parent) and c["status"] != "running" and not c["delivered"]
             set msgs to append(msgs, notice_text(c))
             let m be read_json(c["id"])
             set m["delivered"] to true
@@ -240,6 +240,23 @@ export task parent_inbox(step, tag)
     when length(msgs) > 0
         give {"messages": msgs, "stop": false}
     give nothing
+
+-- El padre web puede terminar su trabajo independiente antes que sus hijos. El harness espera aquí,
+-- sin llamadas al modelo, y entrega cada informe en el mismo turno y bajo su presupuesto original.
+export task wait_parent_inbox(step, tag, parent, timeout)
+    require time
+    require file(".lampson")
+    require file(".lampson/**")
+    let deadline be now() + timeout
+    while true
+        let inbox be parent_inbox(step, tag, parent)
+        when inbox != nothing
+            give inbox
+        let pending be where(list_children(), (c) => get(c, "parent", "") == parent and c["status"] == "running" and not c["delivered"])
+        when length(pending) == 0 or now() >= deadline
+            -- Puede haber terminado entre las dos lecturas: recogerlo antes de cerrar el turno.
+            give parent_inbox(step, tag, parent)
+        sleep(0.25)
 
 export task notice_text(c)
     give "[harness] Sub-agent " + c["id"] + " (" + c["agent"] + ") finished: " + c["status"] + " · " + text(c["steps"]) + " steps · " + text(c["tokens"]) + " tokens.\nTask: " + one_line(c["brief"], 200) + "\nReport (self-report — verify before relying on it):\n" + c["text"]
@@ -274,7 +291,7 @@ export task prune(keep, max_age_s)
     require file(".lampson")
     require file(".lampson/**")
     -- un "running" de hace más de 6 h es un fantasma (lampson cerrado con el hijo vivo, o un crash viejo)
-    let finished be where(list_children(), (c) => c["status"] != "running" or now() - c["started"] > 21600)
+    let finished be where(list_children(), (c) => (c["status"] != "running" and c["delivered"]) or now() - c["started"] > 21600)
     let victims be []
     let n be length(finished)
     let i be 0
@@ -327,13 +344,13 @@ export task run_child(spec)
     let agent be spec["agent"]
     let p be PROFILES[agent]
     let cfg be provider.config()
-    write_json(id, {"id": id, "agent": agent, "brief": spec["brief"], "status": "running", "steps": 0, "tokens": 0, "started": spec["started"], "finished": nothing, "delivered": not spec["background"], "text": "", "background": spec["background"]})
+    write_json(id, {"id": id, "parent": get(spec, "parent", ""), "agent": agent, "brief": spec["brief"], "status": "running", "steps": 0, "tokens": 0, "started": spec["started"], "finished": nothing, "delivered": not spec["background"], "text": "", "background": spec["background"]})
     write_file(path(id, "log"), "# sub-agent " + id + " (" + agent + ")\n# " + one_line(spec["brief"], 300) + "\n")
     -- TODO lo que puede fallar va dentro del try: si algo revienta (prompt, provider, loop) el hijo queda
     -- en status "error" y no como un "running" fantasma (pasó 2026-08-28 con un prompt.syn roto)
     let result be nothing
     try
-        let system be {"role": "system", "content": prompt.build(env_info(cfg), p["addendum"] + CHILD_NOTE)}
+        let system be {"role": "system", "content": prompt.build(env_info(cfg), p["addendum"] + CHILD_NOTE, false)}
         let full_brief be when spec["context"] == nothing or spec["context"] == "" then spec["brief"] otherwise spec["brief"] + "\n\nContext from the delegating agent:\n" + spec["context"]
         let messages be [system, {"role": "user", "content": full_brief}]
         let opts be loop.default_opts(tools.registry_subset(tool_names(p)), tools.catalog_subset(tool_names(p)), nothing)
@@ -346,7 +363,7 @@ export task run_child(spec)
         set result to {"text": "(the sub-agent crashed: " + one_line(err, 300) + ")", "steps": 0, "usage": {"input": 0, "output": 0}, "stopped": "error"}
     let status be when result["stopped"] == "done" then "done" otherwise result["stopped"]
     let tokens be result["usage"]["input"] + result["usage"]["output"]
-    let final be {"id": id, "agent": agent, "brief": spec["brief"], "status": status, "steps": result["steps"], "tokens": tokens, "started": spec["started"], "finished": now(), "delivered": not spec["background"], "text": when result["text"] == "" then "(the sub-agent produced no final text)" otherwise result["text"], "background": spec["background"]}
+    let final be {"id": id, "parent": get(spec, "parent", ""), "agent": agent, "brief": spec["brief"], "status": status, "steps": result["steps"], "tokens": tokens, "started": spec["started"], "finished": now(), "delivered": not spec["background"], "text": when result["text"] == "" then "(the sub-agent produced no final text)" otherwise result["text"], "background": spec["background"]}
     write_json(id, final)
     append_file(path(id, "log"), "# finished: " + status + " · " + text(result["steps"]) + " steps · " + text(tokens) + " tokens\n")
     bus_publish("subagent.done", {"id": id, "status": status})
@@ -407,7 +424,7 @@ task new_id(agent, i)
 
 -- ---------- delegate (tool) ----------
 
-export task delegate(agent, brief, context, tasks, background, action, id, message)
+export task delegate(agent, brief, context, tasks, background, action, id, message, _parent)
     require net
     require net("0.0.0.0/0")
     require net("::/0")
@@ -464,11 +481,11 @@ export task delegate(agent, brief, context, tasks, background, action, id, messa
             raise("cannot delegate to 'build' (a child never gets `delegate`): use worker for scoped implementation, or explore/plan/review")
         when not contains(t, "brief") or trim(text(t["brief"])) == ""
             raise("every task needs a brief")
-        set specs to append(specs, {"id": new_id(a, i), "agent": a, "brief": text(t["brief"]), "context": when contains(t, "context") then text(t["context"]) otherwise "", "mode": child_mode(), "background": background == true, "started": now()})
+        set specs to append(specs, {"id": new_id(a, i), "parent": when _parent == nothing then "" otherwise _parent, "agent": a, "brief": text(t["brief"]), "context": when contains(t, "context") then text(t["context"]) otherwise "", "mode": child_mode(), "background": background == true, "started": now()})
     when background == true
         let lines be []
         each sp in specs
-            write_json(sp["id"], {"id": sp["id"], "agent": sp["agent"], "brief": sp["brief"], "status": "running", "steps": 0, "tokens": 0, "started": sp["started"], "finished": nothing, "delivered": false, "text": "", "background": true})
+            write_json(sp["id"], {"id": sp["id"], "parent": sp["parent"], "agent": sp["agent"], "brief": sp["brief"], "status": "running", "steps": 0, "tokens": 0, "started": sp["started"], "finished": nothing, "delivered": false, "text": "", "background": true})
             write_file(path(sp["id"], "log"), "# starting…\n")
             spawn Child with spec_json = json_encode(sp)
             bus_publish("subagent.started", {"id": sp["id"], "agent": sp["agent"]})
@@ -482,7 +499,7 @@ export task delegate(agent, brief, context, tasks, background, action, id, messa
 
 export let DELEGATE_SPEC be {
     "name": "delegate",
-    "description": "Run sub-agents: each gets its own fresh context, a restricted toolset and returns only its final report (it does not see your conversation — give it a self-contained brief). Agents: `explore` (read-only; find where things are), `plan` (read-only; implementation plan), `review` (read-only files, can run tests/commands; find bugs), `worker` (can edit files and run commands: a scoped implementation task). Several tasks in one call run IN PARALLEL and come back consolidated — use that for independent questions or independent changes in different files. background=true returns immediately with ids; each report arrives later as a message in your context (do not poll). action=list|steer|stop|result manages background sub-agents (steer sends a message the child reads before its next step; stop returns its partial report). Reports are SELF-REPORTS: verify what matters (read the file, run the test) before telling the user it is done. Sub-agents cannot ask the user and cannot delegate.",
+    "description": "Run sub-agents: each gets its own fresh context, a restricted toolset and returns only its final report (it does not see your conversation — give it a self-contained brief). Agents: `explore` (read-only; find where things are), `plan` (read-only; implementation plan), `review` (read-only files, can run tests/commands; find bugs), `worker` (can edit files and run commands: a scoped implementation task). Several tasks in one call run IN PARALLEL and come back consolidated — use that for independent questions or independent changes in different files. background=true returns immediately with ids; each report arrives later as a message in your context (do not poll). action=list|steer|stop|result manages background sub-agents (steer sends a message the child reads before its next step; stop returns its partial report). Reports are SELF-REPORTS: verify what matters (read the file, run the test) before telling the user it is done. Sub-agents cannot ask the user, cannot delegate and cannot use computer_use. Keep desktop and browser tasks that require computer_use in the main agent; delegate only work the child can complete with its available tools.",
     "parameters": {"type": "object", "properties": {
         "tasks": {"type": "array", "description": "Batch: [{agent, brief, context?}] — they run in parallel (max 6)", "items": {"type": "object", "properties": {
             "agent": {"type": "string", "enum": ["explore", "plan", "review", "worker"]},

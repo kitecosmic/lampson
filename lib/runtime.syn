@@ -709,9 +709,25 @@ export task open(sobre, hooks)
         set aopts["catalog"] to aopts["catalog"] + remotetools.catalog(remote, rnames)
         set aopts["remote_tools"] to remote
     set ctx["opts"] to aopts
+    set ctx to session_inbox(ctx, sid, hooks)
     -- sesión actual (blackboard): la tool todo guarda su lista por sesión (lib/tools/todo.syn)
     share {"id": sid} as "lampson:session"
     give {"ctx": ctx, "session": sid, "thread": thread, "messages": messages, "mode": ctx["opts"]["permission_mode"], "note": note, "space": space}
+
+-- El buzón pertenece a una sesión, nunca al blackboard global (varios chats pueden estar vivos a la vez).
+task session_inbox(ctx, sid, hooks)
+    let opts be ctx["opts"]
+    set opts["parent_session"] to sid
+    when opts["inbox_fn"] != nothing
+        task inbox(step, tag)
+            give agents.parent_inbox(step, tag, sid)
+        set opts to loop.with_final_inbox(loop.with_inbox(opts, inbox, ""))
+        when field(hooks, "await_subagents", false)
+            task final_inbox(step, tag)
+                give agents.wait_parent_inbox(step, tag, sid, 900)
+            set opts["final_inbox_fn"] to final_inbox
+    set ctx["opts"] to opts
+    give ctx
 
 -- guarda la sesión con su agente y thread (y el índice del thread)
 export task save(o, messages)
@@ -779,6 +795,9 @@ export task turn(o, messages, label, hooks)
     require secret("LAMPSON_*")
     let sid be o["session"]
     let user_cb be field(hooks, "on_event", nothing)
+    -- La terminal arma su contexto sin open(); conserva también el buzón por sesión.
+    when not contains(o["ctx"]["opts"], "parent_session")
+        set o["ctx"] to session_inbox(o["ctx"], sid, hooks)
     let th0 be text(field(o, "thread", ""))
     let me be o["ctx"]["agent"]
     task on_event(kind, data, tag)

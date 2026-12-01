@@ -19,7 +19,10 @@ task last_user(msgs)
     let out be ""
     each m in msgs
         when m["role"] == "user"
-            set out to m["content"]
+            when type_of(m["content"]) == "list"
+                set out to join(apply((b) => get(b, "text", ""), m["content"]), "")
+            otherwise
+                set out to m["content"]
     give out
 
 task last_role(msgs)
@@ -79,6 +82,37 @@ serve on 8765
         let q be lower(last_user(msgs))
         let tools_seen be count_role(msgs, "tool")
         let n_tools_offered be when contains(b, "tools") then length(b["tools"]) otherwise 0
+        when q == "steering-batch"
+            when tools_seen == 0
+                give reply_tools([tool_call("bash", {"command": "sleep 1; printf operation-complete"}), tool_call("ls", {"path": "."})])
+            give reply_text("uncorrected batch")
+        when q == "steering-thinking"
+            sleep(1)
+            give reply_text("STALE ANSWER")
+        when q == "steering-approval"
+            when tools_seen == 0
+                give reply_tools([tool_call("bash", {"command": "printf 'git push --force'"})])
+            give reply_text("uncorrected approval")
+        when q == "te llegan mis mensajes intermedios?"
+            when not contains(msgs[0]["content"], "continue outstanding authorized work")
+                give reply_text("missing continuation instruction")
+            when tools_seen == 0
+                give reply_tools([tool_call("bash", {"command": "printf continued-original-task"})])
+            give reply_text("Sí, recibí la pregunta y terminé la tarea original.")
+        when starts_with(q, "correction-")
+            let blocks be msgs[length(msgs) - 1]["content"]
+            let images be when type_of(blocks) == "list" then length(where(blocks, (x) => x["type"] == "image_url")) otherwise 0
+            give reply_text("applied " + q + " images=" + text(images))
+        -- Padre que acaba su trabajo antes de dos hijos: una sola petición web debe recibir ambos informes.
+        when q == "background-reports"
+            when tools_seen == 0
+                give reply_tools([tool_call("delegate", {"tasks": [{"agent": "explore", "brief": "delayed-child-short"}, {"agent": "explore", "brief": "delayed-child-long"}], "background": true, "_parent": "forged-session"})])
+            give reply_text("parent finished independent work")
+        when starts_with(q, "delayed-child-")
+            sleep(when q == "delayed-child-short" then 1 otherwise 3)
+            give reply_text("REPORT " + q)
+        when starts_with(q, "[harness] sub-agent") and contains(q, "delayed-child-")
+            give reply_text("parent received " + (when contains(q, "delayed-child-long") then "long" otherwise "short") + " report")
         -- el último paso del loop manda el mismo catálogo y pide no llamar tools (lib/loop.syn): el mock obedece
         when n_tools_offered == 0 or contains(q, "do not call tools now")
             when starts_with(q, "loop")

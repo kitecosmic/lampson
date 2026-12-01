@@ -22,7 +22,7 @@ task read_context_files()
             set out to out
     give out
 
-export task build(env_info, addendum)
+export task build(env_info, addendum, computer_allowed = true)
     require exec
     require time
     require file.read("workspace")
@@ -35,8 +35,8 @@ export task build(env_info, addendum)
     require file.read(".lampson/**")
     require env("LAMPSON_*")
     require env("OS")
-    -- computer_use solo se menciona cuando está en el catálogo (encendida + driver): vacío si no
-    let cu be computer.prompt_line()
+    -- Los hijos no reciben instrucciones para usar una herramienta reservada al principal.
+    let cu be when computer_allowed then computer.prompt_line() otherwise ""
     let core be `You are Lampson, a coding agent that works inside the user's project through tools.
 Operate like a careful senior engineer: precise, honest, and economical with words.
 

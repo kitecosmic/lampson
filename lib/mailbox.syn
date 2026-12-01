@@ -107,7 +107,7 @@ export task working(agent, thread)
         give false
 
 -- saca todo lo encolado
-task take(k)
+export task take(k)
     lock(k)
     let q be state_get("mb:q:" + k, [])
     state_set("mb:q:" + k, [])
@@ -116,7 +116,7 @@ task take(k)
     give q
 
 -- el worker se va solo si la fila está vacía (bajo el lock: nadie encola en el medio)
-task release(k)
+export task release(k)
     lock(k)
     let q be state_get("mb:q:" + k, [])
     let gone be length(q) == 0
@@ -124,6 +124,33 @@ task release(k)
         state_set("mb:w:" + k, false)
     unlock(k)
     give gone
+
+-- La puerta web conserva su SSE y sus aprobaciones, pero comparte la misma cola y el mismo lock.
+-- Un solo handler es dueño de la conversación; otro puede encolar input sin lanzar un segundo turno.
+export task begin_inline(k)
+    lock(k)
+    let claim be not state_get("mb:w:" + k, false)
+    when claim
+        state_set("mb:w:" + k, true)
+    unlock(k)
+    give claim
+
+export task enqueue_active(k, item)
+    lock(k)
+    let active be state_get("mb:w:" + k, false)
+    when active
+        state_set("mb:q:" + k, append(state_get("mb:q:" + k, []), item))
+    unlock(k)
+    give active
+
+export task has_pending(k)
+    give length(state_get("mb:q:" + k, [])) > 0
+
+export task peek(k)
+    give state_get("mb:q:" + k, [])
+
+export task is_active(k)
+    give state_get("mb:w:" + k, false)
 
 -- espera de silencio: quiet_s sin mensajes nuevos, o max_s desde el primero
 task settle(k, buf)
