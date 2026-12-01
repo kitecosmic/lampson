@@ -35,6 +35,9 @@ require file("memory")
 require file("memory/**")
 require file(".lampson")
 require file(".lampson/**")
+-- Config compartida: el destino de esta junction queda fuera del .lampson del workspace.
+require file(".lampson/global")
+require file(".lampson/global/**")
 
 use "./lib/provider.syn" as provider
 use "./lib/tools.syn" as tools
@@ -927,6 +930,8 @@ agent Sched
     require file("memory/**")
     require file(".lampson")
     require file(".lampson/**")
+    require file(".lampson/global")
+    require file(".lampson/global/**")
     let alive be true
     let waited be 25
     while alive

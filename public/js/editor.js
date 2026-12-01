@@ -33,7 +33,7 @@ function langOf(path) {
   const i = base.lastIndexOf('.'); const ext = i >= 0 ? base.slice(i + 1) : '';
   return LANG_BY_EXT[ext] || 'plaintext';
 }
-// código en un bloque ``` del chat (core.js md()): resaltado si el fence trae un lenguaje conocido
+// código en un bloque ``` del chat (markdown.js): resaltado si el fence trae un lenguaje conocido
 function hlCode(code, lang) {
   if (typeof hljs === 'undefined') return esc(code);
   const l = String(lang || '').toLowerCase(); const name = LANG_BY_EXT[l] || (l && hljs.getLanguage(l) ? l : '');
@@ -124,6 +124,16 @@ function edOpen(d) {
   edRender(); edMeta(d.truncated ? 'archivo muy grande · solo lectura' : binary ? 'binario · solo lectura' : '');
   eta.scrollTop = 0; eta.scrollLeft = 0; edSync();
   if (!ED.readonly) eta.focus({ preventScroll: true });
+}
+function edGoTo(line, column = 1) {
+  const lines = eta.value.split('\n');
+  const index = Math.max(0, Math.min(lines.length - 1, Math.floor(Number(line) || 1) - 1));
+  const col = Math.max(0, Math.min(lines[index].length, Math.floor(Number(column) || 1) - 1));
+  let offset = col;
+  for (let i = 0; i < index; i++) offset += lines[i].length + 1;
+  eta.focus({ preventScroll: true }); eta.setSelectionRange(offset, offset);
+  const height = parseFloat(getComputedStyle(eta).lineHeight) || 21;
+  eta.scrollTop = Math.max(0, index * height - eta.clientHeight / 3); edSync();
 }
 function edStash() { if (!ED.path) return; if (ED.dirty) drafts.set(ED.path, eta.value); else drafts.delete(ED.path); }
 // cierra el editor (✕ del visor, tras confirmar si había cambios); el visor vuelve a su <pre> de texto

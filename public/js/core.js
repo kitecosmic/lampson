@@ -27,17 +27,20 @@ function selectSession(id, navigation = 'replace') {
 // pantalla o grabar un video, y la ruta sigue siendo inequívoca
 function shortPath(p) { return String(p || '').replace(/^[a-z]:[\\/]users[\\/][^\\/]+/i, '~').replace(/^\/(home|Users)\/[^/]+/, '~'); }
 function esc(s) { return String(s ?? '').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
-function md(src) { // Markdown mínimo: code fences, inline code, bold, headers, listas, párrafos
-  const blocks = []; src = String(src ?? '').replace(/```(\w*)\n([\s\S]*?)```/g, (m, l, c) => { blocks.push('<pre><code class="hljs">' + (typeof hlCode === 'function' ? hlCode(c, l) : esc(c)) + '</code></pre>'); return '\uE000' + (blocks.length - 1) + '\uE001'; }); // marcador = índice entre U+E000/U+E001, NUNCA dígitos a secas (se perdieron dos veces al reescribir el archivo y todo número salía undefined)
-  let h = esc(src).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
-  h = h.split(/\n{2,}/).map(p => {
-    if (/^\uE000\d+\uE001$/.test(p.trim())) return p;
-    if (/^#{1,3} /.test(p)) return '<h3>' + p.replace(/^#{1,3} /, '') + '</h3>';
-    if (/^(\s*[-*] .*\n?)+$/.test(p)) return '<ul>' + p.split('\n').map(l => '<li>' + l.replace(/^\s*[-*] /, '') + '</li>').join('') + '</ul>';
-    if (/^(\s*\d+[.)] .*\n?)+$/.test(p)) return '<ol>' + p.split('\n').map(l => '<li>' + l.replace(/^\s*\d+[.)] /, '') + '</li>').join('') + '</ol>';
-    return '<p>' + p.replace(/\n/g, '<br>') + '</p>';
-  }).join('');
-  return h.replace(/\uE000(\d+)\uE001/g, (m, i) => blocks[+i]);
+function chatFilePath(value) {
+  let path = String(value).replace(/\\/g, '/').replace(/(?:#L\d+(?:C\d+)?|:\d+(?::\d+)?)$/, '');
+  const root = String(cfg.workspace || '').replace(/\\/g, '/').replace(/\/$/, '');
+  if (root && path.toLowerCase().startsWith(root.toLowerCase() + '/')) path = path.slice(root.length + 1);
+  path = path.replace(/^\.\//, '').replace(/^workspace\//, '');
+  if (!path || /\s/.test(path) || /^(?:[a-z][\w+.-]*:|\/|#)/i.test(path) || path.split('/').includes('..')) return '';
+  return /(?:^|\/)[^/]+\.(?:syn|fsyn|md|mdx|txt|json|jsonl|csv|tsv|html?|css|[cm]?js|jsx|tsx?|py|rs|go|toml|ya?ml|xml|sql|sh|ps1|log|pdf|png|jpe?g|svg|webp|xlsx?|docx?|zip)(?::\d+)?$/i.test(path) ? path : '';
+}
+function chatLink(label, target) {
+  const attr = s => esc(s).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  if (/^https?:\/\/[^\s<>]+$/i.test(target)) return `<a href="${attr(target)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  const path = chatFilePath(target);
+  const pos = String(target).match(/(?:#L|:)(\d+)(?:(?:C|:)(\d+))?$/);
+  return path ? `<a href="#" data-chat-file="${attr(path)}"${pos ? ` data-chat-line="${Number(pos[1])}" data-chat-column="${Number(pos[2] || 1)}"` : ''}>${label}</a>` : label;
 }
 // un bloque en el chat: 'user' | 'assistant' | 'step' | 'meta' | 'denied' | 'approval' | 'working'
 function add(cls, html) { showPane('log'); log.classList.remove('hero'); const d = document.createElement('div'); d.className = 'msg ' + cls; d.innerHTML = html; log.appendChild(d); $('#stage').scrollTop = $('#stage').scrollHeight; return d; }

@@ -25,6 +25,8 @@
 <script src="/vendor/xterm-addon-fit.js"></script>
 <script src="/vendor/xterm-addon-webgl.js"></script>
 <script src="/vendor/highlight.min.js"></script>
+<script src="/vendor/marked.umd.js"></script>
+<script src="/vendor/purify.min.js"></script>
 <script>(function(){try{var t=localStorage.getItem('lampson.theme');if(t!=='light'&&t!=='dark'){t='dark';}document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
 </head>
 <body>
@@ -131,6 +133,7 @@
 </main>
 <!-- módulos (scripts clásicos, en orden): core y el componente Panel primero, las vistas después, app.js arranca -->
 <script src="/js/core.js"></script>
+<script src="/js/markdown.js"></script>
 <script src="/js/panel.js"></script>
 <script src="/js/theme.js"></script>
 <script src="/js/sidebar.js"></script>

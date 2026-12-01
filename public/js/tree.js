@@ -242,7 +242,7 @@ function showMenu(x, y, e, only) {
 }
 
 // abre el archivo en el editor (js/editor.js): colores por tipo de archivo, Ctrl+S guarda. El <pre> #vbody queda para logs.
-async function openFile(path, row) {
+async function openFile(path, row, position) {
   document.querySelectorAll('.row.active').forEach(x => x.classList.remove('active')); if (row) row.classList.add('active');
   const r = await fetch(BASE + '/api/file?path=' + encodeURIComponent(path)); const d = await r.json();
   if (!r.ok) { viewerNotice(path, 'no se pudo abrir', String(d.error || 'error')); return; }
@@ -251,6 +251,7 @@ async function openFile(path, row) {
   $('#vpath').textContent = d.path; $('#vbody').className = '';
   edOpen(d);
   showPane('viewer'); $('#stage').scrollTop = 0;
+  if (position) edGoTo(position.line, position.column);
 }
 // avisos del visor (binario, error al abrir): en el propio visor, no como mensaje en el chat
 function viewerNotice(path, meta, text) { showText(path, meta, text, false); }

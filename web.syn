@@ -49,6 +49,9 @@ require file("memory")
 require file("memory/**")
 require file(".lampson")
 require file(".lampson/**")
+-- Config compartida: el destino de esta junction queda fuera del .lampson del workspace.
+require file(".lampson/global")
+require file(".lampson/global/**")
 require file.read("public")
 require file.read("public/**")
 

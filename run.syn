@@ -41,6 +41,9 @@ require file("memory")
 require file("memory/**")
 require file(".lampson")
 require file(".lampson/**")
+-- Config compartida: el destino de esta junction queda fuera del .lampson del workspace.
+require file(".lampson/global")
+require file(".lampson/global/**")
 
 use "./lib/teams.syn" as teams
 use "./lib/runtime.syn" as runtime
@@ -388,6 +391,8 @@ agent StdioJob
     require file("memory/**")
     require file(".lampson")
     require file(".lampson/**")
+    require file(".lampson/global")
+    require file(".lampson/global/**")
     lampson_stdio_job(spec_json)
 
 -- un pedido ask ya leído → {ok, job, error}: el spec del trabajo (o por qué no)
