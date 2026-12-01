@@ -505,6 +505,11 @@ sabemos que existe. **Documentación pública al final**, con todo probado; mien
 
 Decisiones y cambios de rumbo, lo más nuevo arriba.
 
+- **2026-12-01** — 0.5.7. La configuración compartida declara permisos explícitos sobre `.lampson/global`:
+  los workspaces nuevos reconocen el proveedor, las credenciales de Jev y la ruta guardada de Laya.
+  El chat incorpora Markdown GFM sanitizado, tablas adaptables, citas, listas anidadas, bloques con lenguaje
+  y botón de copiar, enlaces web y referencias a archivos que abren el visor en la línea y columna indicadas.
+  Marked y DOMPurify se distribuyen localmente. Incluye pruebas de persistencia mediante junctions y de navegador.
 - **2026-12-01** — 0.5.6. Sesiones web guardadas antes del primer turno, URLs por conversación y reconexión a
   ejecuciones independientes del navegador. Los mensajes intermedios se incorporan al siguiente paso sin cancelar
   herramientas pendientes; Detener usa una señal separada. Informes de subagentes asociados a su sesión y
