@@ -15,6 +15,7 @@ use "./tools/common.syn" as common
 use "./tools/read.syn" as t_read
 use "./tools/write.syn" as t_write
 use "./tools/edit.syn" as t_edit
+use "./tools/patch.syn" as t_patch
 use "./tools/ls.syn" as t_ls
 use "./tools/find.syn" as t_find
 use "./tools/grep.syn" as t_grep
@@ -166,9 +167,9 @@ task lsp_tool(op, path, line, character, server, scope)
 
 let LSP_SPEC be {
     "name": "lsp",
-    "description": "Semantic code navigation through the project's language server (same engine as the editor). Use it when grep is ambiguous or before a change that needs exact definitions/usages, and to see a file's structure WITHOUT reading it: op=symbols lists every function/class/variable with line ranges — then read only the range you need. op=definition: where the symbol under the cursor is defined. op=references: every usage (declaration included). op=implementation: implementations of an interface/abstract member. op=hover: type signature and docs. Positions are 1-based line and character, like the editor; put the cursor ON the identifier (an off-symbol position returns nothing). The server for a file is chosen by extension; if none is configured for that extension, propose op=add with server=<preset> (typescript, python, rust, go, css, html) — it always asks the user for approval and needs nothing installed (npx fetches it); op=list shows what is configured. The first query of a session starts the server (a few seconds).",
+    "description": "Code navigation and current diagnostics through a configured language server. op=diagnostics collects current errors/warnings with a bounded wait (pending is not success); write/edit/patch also report NEW diagnostics against their baseline. op=symbols lists structure with line ranges. definition, references, implementation and hover navigate a symbol at 1-based line/UTF-16 character positions. Server choice is by extension. op=list shows servers; op=add with a preset (typescript, python, rust, go, css, html) always asks for approval. No server is installed or added automatically after editing.",
     "parameters": {"type": "object", "properties": {
-        "op": {"type": "string", "enum": ["symbols", "definition", "references", "implementation", "hover", "list", "add"]},
+        "op": {"type": "string", "enum": ["symbols", "definition", "references", "implementation", "hover", "diagnostics", "list", "add"]},
         "server": {"type": "string", "description": "add only: preset name (typescript | python | rust | go | css | html)"},
         "scope": {"type": "string", "enum": ["global", "project"], "description": "add only: global (default, every project) or project"},
         "path": {"type": "string", "description": "File path relative to the workspace root"},
@@ -275,6 +276,7 @@ export task registry()
         "read": t_read.tool,
         "write": t_write.tool,
         "edit": t_edit.tool,
+        "patch": t_patch.tool,
         "ls": t_ls.tool,
         "find": t_find.tool,
         "grep": t_grep.tool,
@@ -291,7 +293,7 @@ export task registry()
         "computer_use": computer_tool
     }
 
-export let CATALOG be [t_read.SPEC, t_write.SPEC, t_edit.SPEC, t_ls.SPEC, t_find.SPEC, t_grep.SPEC, LSP_SPEC, t_fetch.SPEC, t_bash.SPEC, t_process.SPEC, t_memo.SPEC, t_todo.SPEC, t_skill.SPEC, MCP_SPEC, PLUGIN_SPEC, SCHEDULE_SPEC, computer.SPEC]
+export let CATALOG be [t_read.SPEC, t_write.SPEC, t_edit.SPEC, t_patch.SPEC, t_ls.SPEC, t_find.SPEC, t_grep.SPEC, LSP_SPEC, t_fetch.SPEC, t_bash.SPEC, t_process.SPEC, t_memo.SPEC, t_todo.SPEC, t_skill.SPEC, MCP_SPEC, PLUGIN_SPEC, SCHEDULE_SPEC, computer.SPEC]
 
 -- Subconjuntos (para perfiles de agente): registry/catálogo filtrados por nombre.
 export task registry_subset(names)

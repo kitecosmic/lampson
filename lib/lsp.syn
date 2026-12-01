@@ -18,7 +18,7 @@
 -- porque LSP enmarca con "Content-Length: N\r\n\r\n" + JSON, no una línea por mensaje), estado en el
 -- blackboard "lsp:<server>", requests por bus "lsp.req.<server>" / "lsp.res.<server>.<id>". Los requests
 -- que el SERVER manda al cliente (workspace/configuration, client/registerCapability, window/*) se
--- responden con null para que no se trabe; las notificaciones (diagnostics) se ignoran.
+-- responden con null para que no se trabe; publishDiagnostics se correlaciona por URI y versión.
 
 use "./tools/common.syn" as c
 
@@ -170,6 +170,7 @@ agent LspSup
             share {"status": "error", "error": "cannot start: " + text(err), "started": now()} as key
     when p != nothing
         let seq be 0
+        let pull_supported be false
         let buf be ""
         let inbox be []
         let sub be bus_subscribe(["lsp.req." + name, "lsp.stop." + name, "lsp.stop_all"])
@@ -210,6 +211,17 @@ agent LspSup
                             set inbox to inbox
         -- requests del SERVER hacia el cliente: contestar null para que siga; notificaciones: ignorar
         task handle_server(m)
+            when get(m, "method", "") == "textDocument/publishDiagnostics"
+                let data be get(m, "params", {})
+                let dk be "lsp:diagnostics:" + name + ":" + text(get(data, "uri", ""))
+                observe dk as expected
+                when expected != nothing and get(expected, "open", false)
+                    let reported be get(data, "version", nothing)
+                    when reported == nothing or reported == expected["version"]
+                        set expected["items"] to slice(get(data, "diagnostics", []), 0, 200)
+                        set expected["pending"] to false
+                        set expected["unversioned"] to reported == nothing
+                        share expected as dk
             when contains(m, "method") and contains(m, "id")
                 let res be nothing
                 when m["method"] == "workspace/configuration"
@@ -243,11 +255,45 @@ agent LspSup
             give answer
         task notify(method, params)
             send({"jsonrpc": "2.0", "method": method, "params": params})
+        task collect_diagnostics(params)
+            let uri be params["uri"]
+            let version be floor(now() * 1000000)
+            let dk be "lsp:diagnostics:" + name + ":" + uri
+            let record be {"items": [], "version": version, "hash": decode(sha256(params["text"]), "hex"), "pending": true, "unversioned": false, "open": true}
+            share record as dk
+            notify("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": params["language"], "version": version, "text": params["text"]}})
+            when pull_supported
+                let answer be rpc("textDocument/diagnostic", {"textDocument": {"uri": uri}}, 1)
+                when contains(answer, "result") and type_of(answer["result"]) == "map" and contains(answer["result"], "items")
+                    set record["items"] to slice(answer["result"]["items"], 0, 200)
+                    set record["pending"] to false
+                    share record as dk
+            -- Bounded push collection. Versioned responses for earlier document versions are ignored.
+            let deadline be now() + 1
+            while record["pending"] and now() < deadline
+                let ev be proc_recv(p, max(0.01, deadline - now()))
+                when ev != nothing
+                    when ev["type"] == "stdout"
+                        set buf to buf + ev["data"]
+                        drain()
+                        each m in inbox
+                            handle_server(m)
+                        set inbox to []
+                    otherwise when ev["type"] == "exit"
+                        raise("language server exited while collecting diagnostics")
+                observe dk as updated
+                when updated != nothing
+                    set record to updated
+            set record["open"] to false
+            share record as dk
+            notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+            give record
         let init be rpc("initialize", {"processId": nothing, "rootUri": root_uri, "rootPath": root_path, "workspaceFolders": [{"uri": root_uri, "name": "workspace"}], "clientInfo": {"name": "lampson", "version": "0.1"}, "capabilities": {"textDocument": {"hover": {"contentFormat": ["markdown", "plaintext"]}, "documentSymbol": {"hierarchicalDocumentSymbolSupport": true}, "definition": {"linkSupport": true}, "implementation": {"linkSupport": true}}, "workspace": {"configuration": true}}}, 60)
         when init == nothing or contains(init, "error")
             share {"status": "error", "error": "initialize failed: " + (when init == nothing then "no answer" otherwise init["error"]), "started": now()} as key
             proc_close(p)
         otherwise
+            set pull_supported to get(get(init["result"], "capabilities", {}), "diagnosticProvider", false) != false
             notify("initialized", {})
             share {"status": "ready", "error": nothing, "started": now()} as key
             bus_publish("lsp." + name, {"name": name, "status": "ready"})
@@ -261,6 +307,12 @@ agent LspSup
                         let r be ev["data"]
                         when r["kind"] == "notify"
                             notify(r["method"], r["params"])
+                        otherwise when r["method"] == "lampson/diagnostics"
+                            try
+                                let ans be collect_diagnostics(r["params"])
+                                bus_publish("lsp.res." + name + "." + text(r["id"]), {"result": ans})
+                            recover err
+                                bus_publish("lsp.res." + name + "." + text(r["id"]), {"error": text(err)})
                         otherwise
                             let ans be rpc(r["method"], r["params"], 60)
                             bus_publish("lsp.res." + name + "." + text(r["id"]), when ans == nothing then {"error": "no answer"} otherwise ans)
@@ -293,6 +345,14 @@ export task state(name)
 
 -- arranque LAZY: en la primera consulta a ese server; espera hasta START_WAIT a que esté listo
 task ensure(s)
+    let current be state(s["name"])
+    when current != nothing and current["status"] == "ready"
+        give current
+    task start_once()
+        give start_server(s)
+    give c.with_service_lock("lsp:" + root_path() + ":" + s["name"], start_once)
+
+task start_server(s)
     let st be state(s["name"])
     when st == nothing or (st["status"] != "ready" and st["status"] != "starting")
         let root be root_path()
@@ -336,6 +396,8 @@ export task query(op, path, line, character)
     require file(".lampson/**")
     require file("workspace")
     require file("workspace/**")
+    when op == "diagnostics"
+        give render_diagnostics(diagnostics(path))
     let found be server_for(path)
     when found == nothing
         let have be apply(servers(), (s) => s["name"] + " (" + join(keys(s["languages"]), " ") + ")")
@@ -370,6 +432,67 @@ export task query(op, path, line, character)
         raise(err)
     notify(s["name"], "textDocument/didClose", {"textDocument": {"uri": uri}})
     give c.truncate(out, c.MAX_OUTPUT)
+
+export task diagnostics(path)
+    require exec
+    require time
+    require env("LAMPSON_*")
+    require env("OS")
+    require file(".lampson")
+    require file(".lampson/**")
+    require file("workspace")
+    require file("workspace/**")
+    let found be server_for(path)
+    when found == nothing
+        give {"available": false, "pending": false, "items": [], "path": path}
+    let server be found["server"]
+    ensure(server)
+    let real be c.ws(path)
+    let content be read_file(real)
+    let result be request(server["name"], "lampson/diagnostics", {"uri": to_uri(root_path() + "/" + c.unws(real)), "language": found["language"], "text": content})
+    set result["available"] to true
+    set result["path"] to c.unws(real)
+    when decode(sha256(read_file(real)), "hex") != result["hash"]
+        set result["pending"] to true
+        set result["items"] to []
+    give result
+
+export task render_diagnostics(result)
+    when not get(result, "available", false)
+        give "LSP diagnostics unavailable: no configured server for this file"
+    when get(result, "pending", true)
+        give "LSP diagnostics pending: no current response within 1 second; this does not mean the file is error-free"
+    let lines be []
+    each d in result["items"]
+        let start be get(get(d, "range", {}), "start", {"line": 0, "character": 0})
+        set lines to append(lines, result["path"] + ":" + text(start["line"] + 1) + ":" + text(start["character"] + 1) + " [" + text(get(d, "severity", 1)) + "] " + c.truncate(text(get(d, "message", "")), 500))
+    let note be when get(result, "unversioned", false) then " [server did not attach document versions]" otherwise ""
+    give when length(lines) == 0 then "No current LSP diagnostics" + note otherwise c.truncate(join(lines, "\n"), 8000) + note
+
+-- Count by message/code, not position: moving a pre-existing error is not a new error.
+export task new_diagnostics(before, after)
+    when not get(after, "available", false)
+        give ""
+    when get(after, "pending", true)
+        give "\n[" + render_diagnostics(after) + "]"
+    when not get(before, "available", false) or get(before, "pending", true)
+        give "\n[LSP baseline unavailable; current diagnostics]\n" + render_diagnostics(after)
+    let counts be {}
+    each d in before["items"]
+        let key be text(get(d, "code", "")) + ":" + text(get(d, "severity", 1)) + ":" + text(get(d, "message", ""))
+        set counts[key] to get(counts, key, 0) + 1
+    let fresh be []
+    each d in after["items"]
+        let key be text(get(d, "code", "")) + ":" + text(get(d, "severity", 1)) + ":" + text(get(d, "message", ""))
+        when get(counts, key, 0) > 0
+            set counts[key] to counts[key] - 1
+        otherwise
+            set fresh to append(fresh, d)
+    when length(fresh) == 0
+        give ""
+    let result be after
+    set result["items"] to fresh
+    give "\n[New LSP diagnostics — mutation applied]\n" + render_diagnostics(result)
 
 -- ---------- render ----------
 task line_text(rel, line1)

@@ -12,6 +12,7 @@
 use "./tools/url.syn" as u
 use "./computer.syn" as computer
 use "./apptools.syn" as apptools
+use "./tools/common.syn" as filetools
 
 -- Tier 1: nunca. Coincidencia por substring, case-insensitive.
 -- (el comando se evalúa con un espacio final añadido, así "rm -rf / " matchea la raíz pero NO "rm -rf /tmp/x")
@@ -73,6 +74,18 @@ task is_install(args)
 
 -- evaluate(tool_name, args, mode) → {decision: "allow"|"deny"|"ask", reason}
 export task evaluate(name, args, mode)
+    when name == "patch"
+        let decision be {"decision": "allow", "reason": "workspace patch"}
+        try
+            each path in filetools.patch_paths(get(args, "patch_text", ""))
+                let verdict be evaluate("write", {"path": path}, mode)
+                when verdict["decision"] == "deny"
+                    give verdict
+                when verdict["decision"] == "ask"
+                    set decision to verdict
+        recover err
+            give {"decision": "deny", "reason": "invalid patch: " + text(err)}
+        give decision
     when name == "bash"
         let cmd be (when contains(args, "command") then lower(text(args["command"])) otherwise "") + " "
         let hard be contains_any(cmd, HARDLINE)
@@ -236,6 +249,8 @@ export task describe_call(name, args)
         let ffmt be arg(args, "format", "markdown")
         give "fetch " + one_line(arg(args, "url", "?"), 140) + (when ffmt != "markdown" then " (" + ffmt + ")" otherwise "")
     -- lectura/búsqueda: como lo escribiría un humano en la shell
+    when name == "patch"
+        give "patch " + join(filetools.patch_paths(get(args, "patch_text", "")), ", ")
     when name == "read"
         let rng be when contains(args, "offset") or contains(args, "limit") then "  (" + (when contains(args, "offset") then "desde " + text(floor(number(text(args["offset"])))) otherwise "") + (when contains(args, "limit") then " " + text(floor(number(text(args["limit"])))) + " líneas" otherwise "") + ")" otherwise ""
         give "read " + arg(args, "path", ".") + rng

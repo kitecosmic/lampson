@@ -1,0 +1,80 @@
+-- Real runtime, fixed mock LLM/LSP and workspace files. Run only in the disposable test fixture.
+require net
+require net("0.0.0.0/0")
+require net("::/0")
+require exec
+require time
+require random
+require env("LAMPSON_*")
+require env("OS")
+require secret("LAMPSON_*")
+require db(".lampson/teams.db")
+require file("workspace")
+require file("workspace/**")
+require file(".lampson")
+require file(".lampson/**")
+require file.read(".lampson/global")
+require file.read(".lampson/global/**")
+require file("memory")
+require file("memory/**")
+require file.read("agents")
+require file.read("agents/**")
+require file.read("skills")
+require file.read("skills/**")
+require file.read("plugins")
+require file.read("plugins/**")
+use "./lib/runtime.syn" as runtime
+use "./lib/lsp.syn" as lsp
+use "./lib/tools/common.syn" as common
+use "./lib/session.syn" as session
+
+read_file("workspace/.lampson-test-workspace")
+write_file(".lampson/tmp/coding-lsp.json", json_encode({"servers": {"coding-mock": {"command": "node", "args": ["tests/mock_lsp.js"], "cwd": ".", "languages": {".ts": "typescript"}}}}))
+write_file("workspace/.lampson/agents/coding-test.agent.json", json_encode({"id": "coding-test", "system": "Coding tools integration fixture", "tools": ["read", "write", "edit", "patch", "lsp"], "steps": 12}))
+write_file("workspace/src/diagnostic.ts", "// ERROR_OLD\nconst value = 1\n")
+let mock be proc_spawn("synsema", ["serve", "tests/mock_llm.syn", "--port", "48770", "--bind", "127.0.0.1"], {"stderr": "merge"})
+let up be false
+each i in range(50)
+    when not up
+        sleep(0.1)
+        try
+            set up to http_get("http://127.0.0.1:48770/metadata/count")["status"] == 200
+        recover err
+            set up to false
+let failure be ""
+let events be []
+task on_event(kind, data, tag)
+    set events to append(events, {"kind": kind, "data": data})
+try
+    assert(up)
+    let sobre be {"to": "coding-test", "thread": "coding-integration", "text": "coding-diagnostics", "from": {}, "meta": {}}
+    let result be runtime.deliver(sobre, {"mode": "yolo", "on_event": on_event})
+    assert_eq(result["stopped"], "done")
+    assert(contains(result["text"], "new error"), result["text"])
+    assert(not contains(result["text"], "pre-existing error"), result["text"])
+    assert(length(where(events, (e) => e["kind"] == "file_diff")) == 1)
+    set sobre["text"] to "coding-patch"
+    set events to []
+    let patched be runtime.deliver(sobre, {"mode": "yolo", "on_event": on_event})
+    assert(contains(patched["text"], "patched 2 file(s)"), patched["text"])
+    assert(not contains(patched["text"], "New LSP diagnostics"), patched["text"])
+    assert_eq(json_decode(read_file("workspace/src/created.json"))["ok"], true)
+    assert(length(where(events, (e) => e["kind"] == "file_diff")) == 2)
+    common.native({"op": "read", "path": "workspace/src/diagnostic.ts"}, "forged-owner")
+    set sobre["thread"] to "coding-new-session"
+    set sobre["text"] to "coding-forged-owner"
+    let refused be runtime.deliver(sobre, {"mode": "yolo", "on_event": on_event})
+    assert(contains(refused["text"], "FS_NOT_OBSERVED"), refused["text"])
+    assert(contains(read_file("workspace/src/diagnostic.ts"), "const value = 3"))
+    let owner be "session:" + result["session"]
+    common.native({"op": "read", "path": "workspace/src/diagnostic.ts"}, owner)
+    set sobre["thread"] to "coding-another-session"
+    let cross be runtime.deliver(sobre, {"mode": "yolo", "on_event": on_event})
+    assert(contains(cross["text"], "FS_NOT_OBSERVED"), cross["text"])
+recover err
+    set failure to text(err)
+lsp.stop_all()
+proc_close(mock)
+when failure != ""
+    raise(failure)
+print("coding_integration_test: ownership, forged context, read/edit/patch, diffs and LSP deltas passed")

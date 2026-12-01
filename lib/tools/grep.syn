@@ -1,31 +1,52 @@
--- lib/tools/grep.syn — buscar contenido (builtin grep: streaming por línea, literal o regex)
 use "./common.syn" as c
 
-export task tool(pattern, path, glob, regex)
+export task tool(pattern, path = nothing, glob = nothing, regex = nothing, limit = nothing, offset = nothing, context = nothing, ignore_case = nothing, include_ignored = nothing, _owner = nothing, _scopes = nothing)
+    require exec
+    require time
     require file.read("workspace")
     require file.read("workspace/**")
-    require file.read(".lampson")
-    require file.read(".lampson/**")
-    let rx be when regex == nothing then true otherwise regex
-    let opts be when glob == nothing then {"regex": rx, "max_results": 200} otherwise {"regex": rx, "max_results": 200, "glob": glob}
-    let r be grep(c.ws(path), pattern, opts)
-    let lines be []
-    each m in r["matches"]
-        set lines to append(lines, c.unws(replace(m["file"], "\\", "/")) + ":" + text(m["line"]) + ": " + trim(m["text"]))
-    when length(lines) == 0
-        give "no matches"
-    let out be join(lines, "\n")
-    when r["truncated"]
-        set out to out + "\n[truncated at 200 results]"
-    give c.truncate(out, c.MAX_OUTPUT)
+    require file(".lampson")
+    require file(".lampson/**")
+    give c.native({"op": "grep", "pattern": pattern, "path": c.ws(path), "glob": glob, "regex": regex, "limit": limit, "offset": offset, "context": context, "ignore_case": ignore_case, "include_ignored": include_ignored}, _owner, _scopes)["text"]
 
 export let SPEC be {
     "name": "grep",
-    "description": "Search file contents (regex by default; set regex=false for a literal). Returns 'file:line: text' lines, max 200. Use glob to filter filenames (e.g. '*.syn').",
-    "parameters": {"type": "object", "properties": {
-        "pattern": {"type": "string"},
-        "path": {"type": "string", "description": "File or directory (default: workspace root)"},
-        "glob": {"type": "string"},
-        "regex": {"type": "boolean"}
-    }, "required": ["pattern"]}
+    "description": "Search text using Rust/ripgrep regex (supports (?i) prefix) or regex=false for literals. Returns path:line: previews; glob filters paths (src/**/*.ts or *.syn). context adds 0..10 neighboring lines; ignore_case ignores case. Default 200 matches and 30k characters, with 0-based offset continuation. Binary/large files are skipped with a notice. Search does not count as reading for mutation guards.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "pattern": {
+                "type": "string"
+            },
+            "path": {
+                "type": "string"
+            },
+            "glob": {
+                "type": "string"
+            },
+            "regex": {
+                "type": "boolean"
+            },
+            "limit": {
+                "type": "integer",
+                "description": "Maximum results (find 1..500, grep 1..1000)"
+            },
+            "offset": {
+                "type": "integer",
+                "description": "0-based result offset, default 0"
+            },
+            "context": {
+                "type": "integer"
+            },
+            "ignore_case": {
+                "type": "boolean"
+            },
+            "include_ignored": {
+                "type": "boolean"
+            }
+        },
+        "required": [
+            "pattern"
+        ]
+    }
 }

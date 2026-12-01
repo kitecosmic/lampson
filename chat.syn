@@ -155,17 +155,6 @@ task summarize(name, out)
         give join(shown, "\n      ") + extra
     give first_line(out, 120)
 
--- diff de un edit/write (antes/después publicado por la tool en el blackboard) — nothing si no hay
-task diff_of(name, out)
-    when name != "edit" and name != "write"
-        give nothing
-    when starts_with(out, "ERROR") or starts_with(out, "DENIED")
-        give nothing
-    observe "lampson:ui:diff" as d
-    when d == nothing
-        give nothing
-    give diff.diff(d["old"], d["new"], 2, COLOR)
-
 task print_diff(path, d)
     print_diff_with("    ", path, d)
 
@@ -294,11 +283,13 @@ task on_event(kind, data, tag)
         otherwise
             set pending_call to ""
             print("  " + act("▸ " + desc))
+    otherwise when kind == "file_diff"
+        print_diff(data["path"], diff.diff(data["old"], data["new"], 2, COLOR))
     otherwise when kind == "tool_result"
         let out be data["output"]
         let name be data["call"]["name"]
         let bad be starts_with(out, "ERROR") or starts_with(out, "DENIED")
-        let d be diff_of(name, out)
+        let d be nothing
         let path be when d != nothing then text(data["call"]["args"]["path"]) otherwise ""
         set turn_outputs to append(turn_outputs, {"name": name, "args": data["call"]["args"], "output": out, "diff": d, "path": path})
         let lead be when pending_call != "" then "  " + act("▸ " + pending_call) + "  " otherwise "    "

@@ -34,6 +34,8 @@ use "./remotetools.syn" as remotetools
 use "./tools/todo.syn" as todo
 use "./scope.syn" as scope
 use "./worktree.syn" as worktree
+use "./tools/common.syn" as filetools
+use "./lsp.syn" as lsp
 
 let MAX_ERRORS_PER_TURN be 8
 -- capturas de computer_use (lib/computer.syn): el driver las deja en el blackboard "computer:screenshot" y acá van al
@@ -74,7 +76,7 @@ let REPEAT_HARD be 8
 -- 39 read/ls/find seguidos, 0 ediciones, 419k tokens, dos veces, con las reglas de prompt ignoradas.
 -- A la mitad del tope el resultado lleva un aviso; al tope, read/ls/find/grep se rechazan hasta que actúe.
 let READ_ONLY_TOOLS be ["read", "ls", "find", "grep", "fetch"]
-let ACTION_TOOLS be ["edit", "write", "bash", "process", "delegate"]
+let ACTION_TOOLS be ["edit", "write", "patch", "bash", "process", "delegate"]
 
 export task explore_cap()
     require env("LAMPSON_*")
@@ -306,6 +308,10 @@ task execute(tc, opts, on_event)
     let tag be opts["tag"]
     let name be tc["name"]
     let args be tc["args"]
+    when contains(["read", "write", "edit", "patch", "find", "grep"], name)
+        -- Tool-private fields never come from model JSON.
+        set args["_owner"] to when opts["tag"] != "" then "agent:" + opts["tag"] otherwise (when get(opts, "parent_session", "") != "" then "session:" + opts["parent_session"] otherwise opts["file_owner"])
+        set args["_scopes"] to get(get(opts, "scopes", {}), name, [])
     let registry be opts["registry"]
     when not contains(registry, name)
         emit(on_event, "tool_denied", {"call": tc, "reason": "unknown tool"}, tag)
@@ -319,10 +325,27 @@ task execute(tc, opts, on_event)
             when why != ""
                 emit(on_event, "tool_denied", {"call": tc, "reason": "out of scope (" + why + ")"}, tag)
                 give "DENIED by scope: " + why + ". Do not retry other paths outside it; work with what is in scope or tell the user."
+    let canonical_paths be []
+    when contains(["write", "edit", "patch"], name)
+        try
+            let routed be when get(opts, "root", "") != "" then worktree.rooted(name, args, opts["root"]) otherwise args
+            let paths be when name == "patch" then apply(filetools.patch_paths(routed["patch_text"]), (p) => filetools.ws(p)) otherwise [filetools.ws(routed["path"])]
+            let inspected be filetools.native({"op": "inspect", "paths": paths}, args["_owner"])
+            set canonical_paths to inspected["paths"]
+        recover err
+            give "ERROR: " + text(err)
     -- permiso por tool (runtime: "approve" en el allow-list de un agente del proyecto): "auto" = esta tool se evalúa
     -- como en yolo (lo prohibido en todos los modos sigue prohibido); "ask" = esta tool pide aprobación siempre
     let forced be approve_for(opts, name)
     let verdict be permission.evaluate(name, args, when forced == "auto" then "yolo" otherwise opts["permission_mode"])
+    each path in canonical_paths
+        let effective be path
+        let root be filetools.unws(get(opts, "root", ""))
+        when root != "" and starts_with(path, root + "/")
+            set effective to slice(path, length(root) + 1, length(path))
+        let actual be permission.evaluate("write", {"path": effective}, when forced == "auto" then "yolo" otherwise opts["permission_mode"])
+        when actual["decision"] == "deny" or (actual["decision"] == "ask" and verdict["decision"] == "allow")
+            set verdict to actual
     when forced == "ask" and verdict["decision"] == "allow"
         set verdict to {"decision": "ask", "reason": "this agent asks before every " + name + " call"}
     -- equipos con git (lib/worktree.syn, la regla del asiento): una organización. En SU copia el asiento tiene
@@ -384,7 +407,18 @@ task execute(tc, opts, on_event)
     -- su copia: las tools de archivos y bash operan ahí; los paths que ve el modelo son relativos a ella
     when wroot != "" and (name == "bash" or name == "process" or contains(worktree.FILE_TOOLS, name))
         set args to worktree.rooted(name, args, wroot)
+        when contains(args, "_scopes") and length(args["_scopes"]) > 0
+            set args["_scopes"] to apply(args["_scopes"], (p) => filetools.unws(wroot) + "/" + p)
     let out be ""
+    let baselines be {}
+    when contains(["write", "edit", "patch"], name)
+        let empty_changes be []
+        share empty_changes as "lampson:ui:changes:" + args["_owner"]
+        each path in canonical_paths
+            try
+                set baselines[path] to when contains(registry, "lsp") and file_exists(filetools.ws(path)) then lsp.diagnostics(path) otherwise {"available": true, "pending": false, "items": []}
+            recover err
+                set baselines[path] to {"available": false, "pending": true, "items": []}
     try
         -- tools MCP: no son tasks Synsema (args libres); el registry las marca con "mcp"
         when registry[name] == "mcp"
@@ -417,6 +451,17 @@ task execute(tc, opts, on_event)
             set out to text(call_tool(registry[name], args))
     recover err
         set out to "ERROR: " + err
+    when contains(["write", "edit", "patch"], name)
+        observe "lampson:ui:changes:" + args["_owner"] as changes
+        when changes != nothing
+            each change in changes
+                emit(on_event, "file_diff", change, tag)
+                when contains(registry, "lsp") and file_exists(filetools.ws(change["path"]))
+                    try
+                        let after be lsp.diagnostics(change["path"])
+                        set out to out + lsp.new_diagnostics(get(baselines, change["path"], {"available": false}), after)
+                    recover err
+                        set out to out + "\n[LSP diagnostics unavailable: " + text(err) + "]"
     emit(on_event, "idle", nothing, tag)
     when wroot != ""
         set out to replace(out, wroot + "/", "")
@@ -438,6 +483,8 @@ task add_inbox(msgs, incoming, on_event, tag)
 -- sin trabajo entrante se conserva el límite original, evitando renovaciones vacías.
 export task run_turn(cfg, messages, opts, on_event)
     require time
+    when not contains(opts, "file_owner")
+        set opts["file_owner"] to when opts["tag"] == "" and get(opts, "parent_session", "") == "" then filetools.new_owner() otherwise "bound-by-runtime"
     set opts["compact_at_tokens"] to provider.context_policy(cfg)["threshold"]
     let final_inbox be get(opts, "final_inbox_fn", nothing)
     when final_inbox == nothing or not get(opts, "inbox_final", false)

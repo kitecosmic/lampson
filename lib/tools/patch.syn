@@ -1,0 +1,27 @@
+use "./common.syn" as c
+
+export task tool(patch_text, _owner = nothing, _scopes = nothing)
+    require exec
+    require time
+    require file("workspace")
+    require file("workspace/**")
+    require file(".lampson")
+    require file(".lampson/**")
+    c.patch_paths(patch_text)
+    give c.native({"op": "patch", "patch_text": patch_text}, _owner, _scopes)["text"]
+
+export let SPEC be {
+    "name": "patch",
+    "description": "Apply a multi-file patch with *** Begin Patch / *** End Patch. Headers: *** Add File: path (+content lines), *** Update File: path (@@ hunks: space=context, -=removed, +=added), *** Delete File: path, *** Move to: destination immediately after Update. Workspace-relative paths. Validate every file, version and hunk before changing files, with ordered canonical file locks. Existing targets require current reads; delete/move require complete reads. Add/move destinations must not exist. Validation failures make no changes; publication failures report completed paths. Returns diffs and NEW syntax diagnostics.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "patch_text": {
+                "type": "string"
+            }
+        },
+        "required": [
+            "patch_text"
+        ]
+    }
+}

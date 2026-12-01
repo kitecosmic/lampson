@@ -171,7 +171,7 @@ check(contains(r13, "──── [truncated] ────") and contains(r13, "
 check(contains(r13, "Línea 1 de") and contains(r13, "Línea 500 de"), "cabeza y cola presentes")
 let pm be regex_capture(r13, "saved to (\\S+) —")
 let path be when pm == nothing then "" otherwise pm[0]
-let full be call_tool(REG["read"], {"path": path, "offset": 1, "limit": 3})
+let full be call_tool(REG["read"], {"path": path, "offset": 1, "limit": 3, "_owner": "fetch-test"})
 check(contains(full, "Línea 1 de"), "el archivo completo se lee con read: " + first_line(full))
 check(length(r13) < 4000 + 900, "salida acotada: " + text(length(r13)))
 let r13b be call_tool(F, {"url": B + "/big.html" + RUN, "max_chars": 4000})

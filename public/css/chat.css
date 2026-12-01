@@ -98,3 +98,5 @@
 .chat-commands button[aria-selected="true"], .chat-commands button:hover { background:var(--accent-bg); }
 .chat-commands strong { min-width:100px; font:500 12px var(--mono); }
 .chat-commands span { font:400 14px/1.4 var(--serif); color:var(--ink-2); }
+.file-diff summary { cursor:pointer; color:var(--ink-2); }
+.file-diff pre { max-height:360px; overflow:auto; white-space:pre; font:12px/1.5 var(--mono); padding:12px; border:1px solid var(--rule); border-radius:4px; }

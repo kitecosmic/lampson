@@ -1,26 +1,30 @@
--- lib/tools/write.syn — crear/sobrescribir un archivo (atómico, crea directorios)
 use "./common.syn" as c
 
-export task tool(path, content)
+export task tool(path, content, _owner = nothing, _scopes = nothing)
+    require exec
+    require time
     require file("workspace")
     require file("workspace/**")
-    let real be c.ws(path)
-    -- sobrescribir un archivo existente exige haberlo leído (y que no haya cambiado): igual que edit
-    let before be ""
-    when file_exists(real)
-        c.check_observed(real, "write")
-        set before to read_file(real)
-    write_file(real, content)
-    c.mark_observed(real)
-    -- antes/después para que la UI muestre el diff (archivo nuevo: before = "")
-    share {"path": c.unws(real), "old": before, "new": content} as "lampson:ui:diff"
-    give `wrote {text(length(content))} chars to {c.unws(real)}`
+    require file(".lampson")
+    require file(".lampson/**")
+    give c.native({"op": "write", "path": c.ws(path), "content": content}, _owner, _scopes)["text"]
 
 export let SPEC be {
     "name": "write",
-    "description": "Create a file with the given content (atomic; creates parent dirs). Overwriting an EXISTING file requires having read it first (and not changed since) — and prefer `edit` for targeted changes. Paths are relative to the workspace root.",
-    "parameters": {"type": "object", "properties": {
-        "path": {"type": "string"},
-        "content": {"type": "string"}
-    }, "required": ["path", "content"]}
+    "description": "Create a UTF-8 file atomically, creating parent directories. Overwriting an existing file requires a COMPLETE current read by this agent/session, including all pages and truncated long-line portions. Prefer edit/patch for small changes. Existing BOM and file mode are preserved. Results report only NEW available syntax errors; writes remain applied if diagnostics find errors.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "path": {
+                "type": "string"
+            },
+            "content": {
+                "type": "string"
+            }
+        },
+        "required": [
+            "path",
+            "content"
+        ]
+    }
 }

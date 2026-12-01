@@ -27,6 +27,7 @@ use "./lib/permission.syn" as permission
 use "./lib/session.syn" as session
 use "./lib/provider.syn" as provider
 use "./lib/tools.syn" as tools
+use "./lib/scope.syn" as scope
 use "./lib/loop.syn" as loop
 use "./lib/agents.syn" as agents
 use "./lib/skills.syn" as skills
@@ -48,6 +49,13 @@ use "./lib/computer_judge.syn" as cj
 use "./lib/judge.syn" as jdg
 
 let REG be tools.registry()
+
+-- Direct test calls bind the same trusted context the production dispatcher supplies.
+task invoke_tool(name, args)
+    let bound be args
+    when contains(["read", "write", "edit", "patch", "find", "grep"], name)
+        set bound["_owner"] to "unit-test-session"
+    give call_tool(REG[name], bound)
 
 -- Guardia: los tests de tools escriben y borran dentro de workspace/, así que SOLO corren sobre un
 -- workspace descartable (tests/run.ps1 y tests/run.sh lo montan y dejan el marcador). Nunca sobre el
@@ -102,8 +110,8 @@ test "skill install: human in the loop siempre (ask incluso en yolo, deny en str
     assert_eq(permission.evaluate("skill", {"name": "lampson"}, "strict")["decision"], "allow")
     assert_eq(permission.evaluate("skill", {"name": "", "action": "list"}, "strict")["decision"], "allow")
     assert_eq(permission.describe_call("skill", ins), "skill install anthropics/skills --skill frontend-design (global)")
-    assert(contains(call_tool(REG["skill"], {"name": "", "action": "list"}), "lampson (harness)"))
-    assert_error(() => call_tool(REG["skill"], {"name": "x", "action": "install", "source": "not a repo!"}))
+    assert(contains(invoke_tool("skill", {"name": "", "action": "list"}), "lampson (harness)"))
+    assert_error(() => invoke_tool("skill", {"name": "x", "action": "install", "source": "not a repo!"}))
 
 test "tools MCP: ask por defecto, yolo permite, strict deniega; describe_call legible"
     assert_eq(permission.evaluate("mcp_github_create_issue", {"title": "x"}, "ask")["decision"], "ask")
@@ -121,7 +129,7 @@ test "tool mcp (admin): add/remove piden humano siempre (ask incluso en yolo, de
     assert_eq(permission.evaluate("mcp", {"action": "list"}, "strict")["decision"], "allow")
     assert_eq(permission.evaluate("mcp", {}, "strict")["decision"], "allow")
     assert(contains(permission.describe_call("mcp", madd), "mcp add github") and contains(permission.describe_call("mcp", madd), "npx -y"), permission.describe_call("mcp", madd))
-    assert(contains(call_tool(REG["mcp"], {"action": "list"}), "no MCP servers connected"))
+    assert(contains(invoke_tool("mcp", {"action": "list"}), "no MCP servers connected"))
 
 test "mcp.parse_command: tokens simples y comillas (rutas de Windows con espacios)"
     let p1 be mcp.parse_command("npx -y @modelcontextprotocol/server-github")
@@ -232,52 +240,63 @@ test "settings.save no escribe config.json bajo LAMPSON_NO_CONFIG=1"
 let T be "_lampson_test"
 
 test "edit exige old_string único y write/read funcionan (vía call_tool = least-privilege)"
-    call_tool(REG["write"], {"path": T + "/s.txt", "content": "aaa\nbbb\naaa\n"})
-    call_tool(REG["read"], {"path": T + "/s.txt"})
-    assert_error(() => call_tool(REG["edit"], {"path": T + "/s.txt", "old_string": "aaa", "new_string": "ccc"}))
-    assert_eq(call_tool(REG["edit"], {"path": T + "/s.txt", "old_string": "aaa", "new_string": "ccc", "replace_all": true}), "edited " + T + "/s.txt: 2 replacement(s)")
-    assert_eq(call_tool(REG["edit"], {"path": "./" + T + "/s.txt", "old_string": "bbb", "new_string": "ddd"}), "edited " + T + "/s.txt: 1 replacement(s)")
-    assert_eq(call_tool(REG["read"], {"path": T + "/s.txt"}), "ccc\nddd\nccc\n")
-    assert_error(() => call_tool(REG["edit"], {"path": T + "/s.txt", "old_string": "zzz", "new_string": "y"}))
+    invoke_tool("write", {"path": T + "/s.txt", "content": "aaa\nbbb\naaa\n"})
+    invoke_tool("read", {"path": T + "/s.txt"})
+    assert_error(() => invoke_tool("edit", {"path": T + "/s.txt", "old_string": "aaa", "new_string": "ccc"}))
+    assert_eq(invoke_tool("edit", {"path": T + "/s.txt", "old_string": "aaa", "new_string": "ccc", "replace_all": true}), "edited " + T + "/s.txt: 2 replacement(s)")
+    assert_eq(invoke_tool("edit", {"path": "./" + T + "/s.txt", "old_string": "bbb", "new_string": "ddd"}), "edited " + T + "/s.txt: 1 replacement(s)")
+    assert(contains(invoke_tool("read", {"path": T + "/s.txt"}), "1: ccc\n2: ddd\n3: ccc"))
+    assert_error(() => invoke_tool("edit", {"path": T + "/s.txt", "old_string": "zzz", "new_string": "y"}))
 
 test "observación: edit/write sobre un archivo existente exigen read previo y detectan cambios en disco"
-    call_tool(REG["write"], {"path": T + "/o.txt", "content": "uno\n"})
+    invoke_tool("write", {"path": T + "/o.txt", "content": "uno\n"})
     -- write lo creó y lo marcó observado; una tool externa (bash) lo cambia → hash distinto
-    call_tool(REG["bash"], {"command": "echo dos > " + T + "/o.txt"})
+    invoke_tool("bash", {"command": "echo dos > " + T + "/o.txt"})
     let e1 be ""
     try
-        call_tool(REG["edit"], {"path": T + "/o.txt", "old_string": "dos", "new_string": "tres"})
+        invoke_tool("edit", {"path": T + "/o.txt", "old_string": "dos", "new_string": "tres"})
     recover err
         set e1 to text(err)
     assert(contains(e1, "changed on disk since you read it"), e1)
-    call_tool(REG["write"], {"path": T + "/p.txt", "content": "x\n"})
-    call_tool(REG["bash"], {"command": "echo y > " + T + "/p.txt"})
+    invoke_tool("write", {"path": T + "/p.txt", "content": "x\n"})
+    invoke_tool("bash", {"command": "echo y > " + T + "/p.txt"})
     let e2 be ""
     try
-        call_tool(REG["write"], {"path": T + "/p.txt", "content": "z"})
+        invoke_tool("write", {"path": T + "/p.txt", "content": "z"})
     recover err
         set e2 to text(err)
     assert(contains(e2, "write") and contains(e2, "read"), e2)
-    call_tool(REG["read"], {"path": T + "/o.txt"})
-    assert_eq(call_tool(REG["edit"], {"path": T + "/o.txt", "old_string": "dos", "new_string": "tres"}), "edited " + T + "/o.txt: 1 replacement(s)")
+    invoke_tool("read", {"path": T + "/o.txt"})
+    assert_eq(invoke_tool("edit", {"path": T + "/o.txt", "old_string": "dos", "new_string": "tres"}), "edited " + T + "/o.txt: 1 replacement(s)")
     -- un archivo NUNCA leído en esta sesión
-    call_tool(REG["bash"], {"command": "echo n > " + T + "/never.txt"})
+    invoke_tool("bash", {"command": "echo n > " + T + "/never.txt"})
     let e3 be ""
     try
-        call_tool(REG["edit"], {"path": T + "/never.txt", "old_string": "n", "new_string": "m"})
+        invoke_tool("edit", {"path": T + "/never.txt", "old_string": "n", "new_string": "m"})
     recover err
         set e3 to text(err)
     assert(contains(e3, "requires reading"), e3)
 
+test "patch valida permisos y scopes de todos los destinos antes de ejecutarse"
+    let patch be "*** Begin Patch\n*** Add File: src/a.txt\n+ok\n*** Add File: .env\n+secret\n*** End Patch"
+    assert_eq(permission.evaluate("patch", {"patch_text": patch}, "ask")["decision"], "ask")
+    assert(scope.violation("patch", {"patch_text": patch}, ["src/*"]) != "")
+    let protected be "*** Begin Patch\n*** Add File: .lampson/agents/new.agent.json\n+{}\n*** End Patch"
+    assert_eq(permission.evaluate("patch", {"patch_text": protected}, "strict")["decision"], "deny")
+    assert(contains(tools.registry(), "patch"))
+    assert(contains(agents.PROFILES["worker"]["tools"], "patch"))
+    assert(not contains(agents.PROFILES["explore"]["tools"], "patch"))
+    assert_error(() => call_tool(REG["read"], {"path": T + "/o.txt"}))
+
 test "todo: reemplazo total, un solo in_progress, texto activo para la compaction"
-    let out be call_tool(REG["todo"], {"items": [{"content": "a", "status": "completed"}, {"content": "b", "status": "in_progress"}, {"content": "c"}]})
+    let out be invoke_tool("todo", {"items": [{"content": "a", "status": "completed"}, {"content": "b", "status": "in_progress"}, {"content": "c"}]})
     assert(contains(out, "1. [x] a") and contains(out, "2. [>] b  ← in progress") and contains(out, "3. [ ] c"), out)
-    assert_error(() => call_tool(REG["todo"], {"items": [{"content": "a", "status": "in_progress"}, {"content": "b", "status": "in_progress"}]}))
-    assert_error(() => call_tool(REG["todo"], {"items": [{"content": "", "status": "pending"}]}))
+    assert_error(() => invoke_tool("todo", {"items": [{"content": "a", "status": "in_progress"}, {"content": "b", "status": "in_progress"}]}))
+    assert_error(() => invoke_tool("todo", {"items": [{"content": "", "status": "pending"}]}))
     let act be todo.active_text()
     assert(contains(act, "preserved across context compression") and contains(act, "b") and contains(act, "c") and not contains(act, "[x] a"), act)
-    assert(contains(call_tool(REG["todo"], {}), "[>] b"))
-    assert_eq(call_tool(REG["todo"], {"items": []}), "(empty task list)")
+    assert(contains(invoke_tool("todo", {}), "[>] b"))
+    assert_eq(invoke_tool("todo", {"items": []}), "(empty task list)")
     assert_eq(todo.active_text(), "")
 
 test "loop: JSON canónico, spill cabeza+cola, recibos y poda de resultados viejos"
@@ -349,28 +368,28 @@ task ends_with_text(s, suffix)
     give slice(s, length(s) - length(suffix), length(s)) == suffix
 
 test "find con glob mínimo, ls y grep (paths relativos al workspace)"
-    call_tool(REG["write"], {"path": T + "/deep/a.syn", "content": "export task run_turn()\n    give 1\n"})
-    let found be call_tool(REG["find"], {"pattern": "*.syn", "path": T})
+    invoke_tool("write", {"path": T + "/deep/a.syn", "content": "export task run_turn()\n    give 1\n"})
+    let found be invoke_tool("find", {"pattern": "*.syn", "path": T})
     assert(contains(found, T + "/deep/a.syn"), found)
     assert(not contains(found, "workspace/"), found)
-    assert(contains(call_tool(REG["ls"], {"path": T}), "deep/"))
-    assert_eq(call_tool(REG["find"], {"pattern": "nope_*_nope", "path": T}), "no files matched nope_*_nope")
-    let r be call_tool(REG["grep"], {"pattern": "export task run_turn", "path": T, "glob": "*.syn", "regex": false})
+    assert(contains(invoke_tool("ls", {"path": T}), "deep/"))
+    assert_eq(invoke_tool("find", {"pattern": "nope_*_nope", "path": T}), "no files matched nope_*_nope")
+    let r be invoke_tool("grep", {"pattern": "export task run_turn", "path": T, "glob": "*.syn", "regex": false})
     assert(contains(r, T + "/deep/a.syn:1:"), r)
 
 test "bash corre con cwd = workspace"
-    let out be call_tool(REG["bash"], {"command": "ls " + T})
+    let out be invoke_tool("bash", {"command": "ls " + T})
     assert(contains(out, "deep"), out)
 
 test "una tool NO puede salir del workspace (least-privilege real): abs, .., hermano"
-    assert_error(() => call_tool(REG["read"], {"path": "C:/Windows/win.ini"}))
-    assert_error(() => call_tool(REG["read"], {"path": "../lib/loop.syn"}))
-    assert_error(() => call_tool(REG["find"], {"pattern": "*", "path": ".."}))
-    assert_error(() => call_tool(REG["write"], {"path": "../pwned.txt", "content": "x"}))
+    assert_error(() => invoke_tool("read", {"path": "C:/Windows/win.ini"}))
+    assert_error(() => invoke_tool("read", {"path": "../lib/loop.syn"}))
+    assert_error(() => invoke_tool("find", {"pattern": "*", "path": ".."}))
+    assert_error(() => invoke_tool("write", {"path": "../pwned.txt", "content": "x"}))
 
 test "alias de Windows (.lampson., lampso~1, punto o espacio final) no llegan a la carpeta real"
     each p in [".lampson./tools/x.syn", "lampso~1/tools/x.syn", ".env.", "src /a.txt", "a/b:stream"]
-        assert_error(() => call_tool(REG["write"], {"path": p, "content": "x"}))
+        assert_error(() => invoke_tool("write", {"path": p, "content": "x"}))
     assert(not file_exists("workspace/.lampson/tools/x.syn") and not file_exists("workspace/.env"), "no escribió nada")
 
 test "escape del workspace: mensaje instructivo (no 'Capability not granted' ni 'os error 123')"
@@ -378,15 +397,15 @@ test "escape del workspace: mensaje instructivo (no 'Capability not granted' ni 
     each bad in ["C:/Users/x/nota.md", "C:\\Users\\x\\nota.md", "../memoria-global.md", "a/../../fuera.txt"]
         let msg be ""
         try
-            call_tool(REG["write"], {"path": bad, "content": "x"})
+            invoke_tool("write", {"path": bad, "content": "x"})
         recover err
             set msg to text(err)
         assert(contains(msg, "path escapes the workspace"), bad + " → " + msg)
         assert(contains(msg, "memory tool"), msg)
         assert(not contains(msg, "Capability not granted"), msg)
     -- "foo..bar" NO es un escape (.. solo cuenta como segmento) y "/x" se re-rootea como siempre
-    call_tool(REG["write"], {"path": T + "/foo..bar.txt", "content": "ok"})
-    assert(contains(call_tool(REG["read"], {"path": T + "/foo..bar.txt"}), "ok"))
+    invoke_tool("write", {"path": T + "/foo..bar.txt", "content": "ok"})
+    assert(contains(invoke_tool("read", {"path": T + "/foo..bar.txt"}), "ok"))
 
 test "perfiles: plan no ve write/edit/bash; subagentes no ven delegate"
     let plan be agents.registry_for("plan")
@@ -409,15 +428,15 @@ test "skills: índice, sección de prompt, carga por tool y prioridad workspace 
     assert(contains(idx, "lampson") and contains(idx, "synsema"), text(keys(idx)))
     assert(idx["lampson"]["source"] == "harness" or idx["lampson"]["source"] == "project")
     assert(contains(skills.prompt_section(idx), "- synsema (harness):"))
-    let body be call_tool(REG["skill"], {"name": "lampson"})
+    let body be invoke_tool("skill", {"name": "lampson"})
     assert(starts_with(body, "# skill: lampson"), body)
     assert(contains(body, "workspace/"))
-    assert_error(() => call_tool(REG["skill"], {"name": "nope"}))
+    assert_error(() => invoke_tool("skill", {"name": "nope"}))
     -- una skill del proyecto con el mismo nombre gana a la del harness
-    call_tool(REG["write"], {"path": "skills/lampson/SKILL.md", "content": "---\nname: lampson\ndescription: override\n---\ncustom body"})
+    invoke_tool("write", {"path": "skills/lampson/SKILL.md", "content": "---\nname: lampson\ndescription: override\n---\ncustom body"})
     let idx2 be skills.index()
     assert_eq(idx2["lampson"]["source"], "project")
-    assert(contains(call_tool(REG["skill"], {"name": "lampson"}), "custom body"))
+    assert(contains(invoke_tool("skill", {"name": "lampson"}), "custom body"))
     -- limpiar: no dejar la skill de prueba en el workspace del usuario
     run("C:\Program Files\Git\bin\bash.exe", ["-c", "rm -rf workspace/skills/lampson; rmdir workspace/skills 2>/dev/null; true"], 10)
     assert(not contains(skills.index()["lampson"], "nope"))
@@ -426,27 +445,27 @@ test "skills: índice, sección de prompt, carga por tool y prioridad workspace 
 -- `synsema run`: bajo `synsema test` el swarm no está cableado (spawn no arranca agentes, agents() no existe).
 
 test "bash rechaza servidores/watchers y manda al process tool"
-    let out be call_tool(REG["bash"], {"command": "cd app && npm run dev 2>&1 | head -50"})
+    let out be invoke_tool("bash", {"command": "cd app && npm run dev 2>&1 | head -50"})
     assert(contains(out, "REFUSED") and contains(out, "process tool"), out)
-    assert(contains(call_tool(REG["bash"], {"command": "npx vite"}), "REFUSED"))
-    assert(contains(call_tool(REG["bash"], {"command": "python -m http.server 8000"}), "REFUSED"))
-    assert(not contains(call_tool(REG["bash"], {"command": "echo npm run build"}), "REFUSED"))
-    assert(not contains(call_tool(REG["bash"], {"command": "timeout 5 npm run dev; true"}), "REFUSED"))
+    assert(contains(invoke_tool("bash", {"command": "npx vite"}), "REFUSED"))
+    assert(contains(invoke_tool("bash", {"command": "python -m http.server 8000"}), "REFUSED"))
+    assert(not contains(invoke_tool("bash", {"command": "echo npm run build"}), "REFUSED"))
+    assert(not contains(invoke_tool("bash", {"command": "timeout 5 npm run dev; true"}), "REFUSED"))
 
 test "memoria por proyecto: slug estable, write/append/read/list, índice en el prompt"
     let sl be memo.slug()
     assert(matches(sl, "[a-z0-9-]+-[0-9a-f]{8}"), sl)
     assert_eq(memo.slug(), sl)
-    call_tool(REG["memory"], {"action": "write", "name": "t-note", "content": "# Cómo correr\nnpm test"})
-    assert(contains(call_tool(REG["memory"], {"action": "append", "name": "t-note", "content": "extra"}), "appended"))
-    let body be call_tool(REG["memory"], {"action": "read", "name": "t-note"})
+    invoke_tool("memory", {"action": "write", "name": "t-note", "content": "# Cómo correr\nnpm test"})
+    assert(contains(invoke_tool("memory", {"action": "append", "name": "t-note", "content": "extra"}), "appended"))
+    let body be invoke_tool("memory", {"action": "read", "name": "t-note"})
     assert(contains(body, "npm test") and contains(body, "extra"), body)
-    assert(contains(call_tool(REG["memory"], {"action": "list"}), "t-note: Cómo correr"))
+    assert(contains(invoke_tool("memory", {"action": "list"}), "t-note: Cómo correr"))
     assert(contains(memo.prompt_section(), "- t-note: Cómo correr"))
-    assert_error(() => call_tool(REG["memory"], {"action": "read", "name": "nope"}))
-    assert_error(() => call_tool(REG["memory"], {"action": "write", "name": "../x", "content": "y"}))
-    call_tool(REG["memory"], {"action": "delete", "name": "t-note"})
-    assert_eq(call_tool(REG["memory"], {"action": "read", "name": "t-note"}), "")
+    assert_error(() => invoke_tool("memory", {"action": "read", "name": "nope"}))
+    assert_error(() => invoke_tool("memory", {"action": "write", "name": "../x", "content": "y"}))
+    invoke_tool("memory", {"action": "delete", "name": "t-note"})
+    assert_eq(invoke_tool("memory", {"action": "read", "name": "t-note"}), "")
 
 test "delegate rechaza build y agentes desconocidos"
     let reg be agents.registry_for("build")
@@ -516,12 +535,12 @@ test "plugins: descubrir, encender (humano), catálogo plugin_<plugin>_<tool>, c
     let denied be plugins.call("plugin_hello_greet", {})
     assert(contains(denied, "ERROR") and contains(lower(denied), "ceiling"), "techo: " + denied)
     -- la tool `plugin` del modelo lista y el registry/catálogo del perfil build los incluye
-    assert(contains(call_tool(REG["plugin"], {"action": "list"}), "hello (project, syn, ON)"))
+    assert(contains(invoke_tool("plugin", {"action": "list"}), "hello (project, syn, ON)"))
     assert_eq(agents.registry_for("build")["plugin_hello_greet"], "plugin")
     assert(contains(plugins.set_enabled("hello", false), "OFF"))
     assert(not contains(plugins.names(false), "plugin_hello_greet"))
     -- el harness crea el plugin solo (como cordis_define): escribe, valida y chequea, pero NO enciende
-    let cr be call_tool(REG["plugin"], {"action": "create", "name": "made-by-agent", "manifest": {"kind": "syn", "entry": "main.syn", "tools": [{"name": "ping", "description": "pong"}]}, "files": {"main.syn": "require env(\"PLUGIN_*\")\nprint(\"pong \" + env(\"PLUGIN_TOOL\", \"\"))\n"}})
+    let cr be invoke_tool("plugin", {"action": "create", "name": "made-by-agent", "manifest": {"kind": "syn", "entry": "main.syn", "tools": [{"name": "ping", "description": "pong"}]}, "files": {"main.syn": "require env(\"PLUGIN_*\")\nprint(\"pong \" + env(\"PLUGIN_TOOL\", \"\"))\n"}})
     assert(contains(cr, "created") and contains(cr, "synsema check OK") and contains(cr, "OFF"), cr)
     assert_eq(permission.evaluate("plugin", {"action": "create", "name": "made-by-agent"}, "ask")["decision"], "allow")
     assert(not contains(plugins.names(false), "plugin_made-by-agent_ping"))
@@ -529,9 +548,9 @@ test "plugins: descubrir, encender (humano), catálogo plugin_<plugin>_<tool>, c
     assert(contains(plugins.call("plugin_made-by-agent_ping", {}), "pong ping"))
     assert(contains(plugins.set_enabled("made-by-agent", false), "OFF"))
     -- código que no compila: creada pero el check falla y lo dice
-    let bad be call_tool(REG["plugin"], {"action": "create", "name": "bad-syntax", "manifest": {"entry": "x.syn", "tools": [{"name": "t"}]}, "files": {"x.syn": "let be be be\n"}})
+    let bad be invoke_tool("plugin", {"action": "create", "name": "bad-syntax", "manifest": {"entry": "x.syn", "tools": [{"name": "t"}]}, "files": {"x.syn": "let be be be\n"}})
     assert(contains(bad, "FAILED"), bad)
-    assert_error(() => call_tool(REG["plugin"], {"action": "create", "name": "bad_name", "manifest": {"tools": []}, "files": {}}))
+    assert_error(() => invoke_tool("plugin", {"action": "create", "name": "bad_name", "manifest": {"tools": []}, "files": {}}))
     -- manifiesto roto: se lista como roto y no se puede encender
     write_file("workspace/.lampson/plugins/broken/plugin.json", "{\"kind\": \"exec\"}")
     let br be where(plugins.summary(), (l) => l["name"] == "broken")
@@ -543,8 +562,8 @@ test "lsp: tool de solo lectura (allow en strict), describe_call, worker oculto 
     assert_eq(permission.evaluate("lsp", {"op": "add", "server": "typescript"}, "yolo")["decision"], "ask")
     assert_eq(permission.evaluate("lsp", {"op": "add", "server": "typescript"}, "strict")["decision"], "deny")
     assert_eq(permission.describe_call("lsp", {"op": "add", "server": "typescript", "scope": "project"}), "lsp add typescript (project)")
-    assert(contains(call_tool(REG["lsp"], {"op": "list"}), "no language servers configured"))
-    assert_error(() => call_tool(REG["lsp"], {"op": "add", "server": "nope"}))
+    assert(contains(invoke_tool("lsp", {"op": "list"}), "no language servers configured"))
+    assert_error(() => invoke_tool("lsp", {"op": "add", "server": "nope"}))
     assert_eq(permission.describe_call("lsp", {"op": "definition", "path": "src/a.ts", "line": 2, "character": 12}), "lsp definition src/a.ts:2:12")
     assert(contains(keys(agents.registry_for("plan")), "lsp") and contains(keys(agents.registry_for("explore")), "lsp"))
     assert(not contains(agents.names(), "worker") and contains(agents.names(), "build"))
@@ -552,12 +571,12 @@ test "lsp: tool de solo lectura (allow en strict), describe_call, worker oculto 
 
 test "spill: el modelo puede releer .lampson/spill/<call>.txt con read y grep (vive en la raíz, no en el workspace)"
     write_file(".lampson/spill/call_test_x.txt", "linea uno\nAGUJA aqui\nlinea tres\n")
-    assert(contains(call_tool(REG["read"], {"path": ".lampson/spill/call_test_x.txt", "offset": 2, "limit": 1}), "AGUJA"))
-    assert(contains(call_tool(REG["grep"], {"pattern": "AGUJA", "path": ".lampson/spill/call_test_x.txt"}), ":2:"))
-    assert_error(() => call_tool(REG["read"], {"path": ".lampson/spill/../config.json"}))
+    assert(contains(invoke_tool("read", {"path": ".lampson/spill/call_test_x.txt", "offset": 2, "limit": 1}), "AGUJA"))
+    assert(contains(invoke_tool("grep", {"pattern": "AGUJA", "path": ".lampson/spill/call_test_x.txt"}), ":2:"))
+    assert_error(() => invoke_tool("read", {"path": ".lampson/spill/../config.json"}))
 
 test "plugins exec: el comando corre desde el workspace y un archivo de la carpeta del plugin se resuelve solo"
-    let cr be call_tool(REG["plugin"], {"action": "create", "name": "exec-demo", "manifest": {"kind": "exec", "command": "node hi.js", "tools": [{"name": "hi", "description": "hi"}]}, "files": {"hi.js": "console.log('hi ' + process.env.PLUGIN_TOOL + ' cwd=' + require('path').basename(process.cwd()) + ' args=' + process.env.PLUGIN_ARGS)"}})
+    let cr be invoke_tool("plugin", {"action": "create", "name": "exec-demo", "manifest": {"kind": "exec", "command": "node hi.js", "tools": [{"name": "hi", "description": "hi"}]}, "files": {"hi.js": "console.log('hi ' + process.env.PLUGIN_TOOL + ' cwd=' + require('path').basename(process.cwd()) + ' args=' + process.env.PLUGIN_ARGS)"}})
     assert(contains(cr, "created") and contains(cr, "resolved automatically"), cr)
     plugins.set_enabled("exec-demo", true)
     let out be plugins.call("plugin_exec-demo_hi", {"x": 1})
@@ -625,15 +644,17 @@ test "diff: líneas cambiadas con contexto y números; archivo nuevo = todo +; e
     let n be diff.diff("", "uno\ndos", 2, false)
     assert_eq(n["removed"], 0)
     assert_eq(join(apply((l) => regex_replace(l, "\s+$", ""), n["lines"]), "\n"), "1 │ + uno\n2 │ + dos")
-    -- edit → blackboard "lampson:ui:diff" con old/new (la UI lo convierte en diff; el modelo no lo ve)
-    call_tool(REG["write"], {"path": "diff_t.txt", "content": "x\ny\n"})
-    observe "lampson:ui:diff" as w
+    -- Diffs belong to the trusted owner; no global last-writer slot.
+    invoke_tool("write", {"path": "diff_t.txt", "content": "x\ny\n"})
+    observe "lampson:ui:changes:unit-test-session" as written
+    let w be written[0]
     assert_eq(w["old"], "")
     assert_eq(w["new"], "x\ny\n")
-    call_tool(REG["read"], {"path": "diff_t.txt"})
-    let r be call_tool(REG["edit"], {"path": "diff_t.txt", "old_string": "y", "new_string": "z"})
+    invoke_tool("read", {"path": "diff_t.txt"})
+    let r be invoke_tool("edit", {"path": "diff_t.txt", "old_string": "y", "new_string": "z"})
     assert(contains(r, "1 replacement"), r)
-    observe "lampson:ui:diff" as e
+    observe "lampson:ui:changes:unit-test-session" as edited
+    let e be edited[0]
     assert_eq(e["path"], "diff_t.txt")
     assert_eq(e["old"], "x\ny\n")
     assert_eq(e["new"], "x\nz\n")
@@ -1029,9 +1050,9 @@ test "computer: cada parámetro del SPEC existe en la task de la tool (un arg de
         when k != "action" and k != "seconds"
             let args be {"action": "wait", "seconds": 0.1}
             set args[k] to "x"
-            let out be text(call_tool(REG["computer_use"], args))
+            let out be text(invoke_tool("computer_use", args))
             assert(starts_with(out, "waited"), k + " → " + out)
-    assert(starts_with(text(call_tool(REG["computer_use"], {"action": "wait", "seconds": 0.1, "delivery_mode": "foreground"})), "waited"))
+    assert(starts_with(text(invoke_tool("computer_use", {"action": "wait", "seconds": 0.1, "delivery_mode": "foreground"})), "waited"))
 
 test "computer: app=\"chrome\" elige la ventana (la propia primero, nunca las del driver); veredicto del driver en el resultado"
     let wins be [{"pid": 5, "window_id": 50, "app_name": "cua-driver.exe", "title": "Cua.AgentCursorOverlay.default"}, {"pid": 7, "window_id": 70, "app_name": "chrome.exe", "title": "Lampson - Google Chrome"}, {"pid": 7, "window_id": 71, "app_name": "chrome.exe", "title": "Nueva pestaña - Google Chrome"}, {"pid": 9, "window_id": 90, "app_name": "notepad.exe", "title": "Sin título: Bloc de notas"}]
@@ -1440,7 +1461,7 @@ test "session: ids viejos (14 dígitos) y del runtime (18) en orden de creación
     assert_eq(session.id_key("test-rt-thread"), 0)
     assert_eq(session.id_key("test-20261016-122626"), session.id_key("20261016-122626"), "los test- se ordenan como antes")
 
-use "./lib/scope.syn" as scope
+
 
 test "scope: patrones — carpeta/*, archivo exacto, * todo; nada de comodines sueltos ni escapes"
     assert(scope.norm(".lampson/tienda/*")["recursive"])

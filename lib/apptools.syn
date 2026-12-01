@@ -50,7 +50,7 @@ let MAX_FILES be 500
 let MAX_ENTRIES be 5000
 let MEMO_SECONDS be 3
 -- nombres que ya usa Lampson: una herramienta del dev no puede pisarlos
-export let TAKEN be ["read", "write", "edit", "ls", "find", "grep", "lsp", "fetch", "bash", "process", "memory", "todo", "skill", "mcp", "plugin", "schedule", "computer_use", "delegate", "send", "board", "objective"]
+export let TAKEN be ["read", "write", "edit", "patch", "ls", "find", "grep", "lsp", "fetch", "bash", "process", "memory", "todo", "skill", "mcp", "plugin", "schedule", "computer_use", "delegate", "send", "board", "objective"]
 
 -- la carpeta, relativa al cwd del proceso (workspace/… es el proyecto). LAMPSON_TOOLS_DIR no puede salir del proyecto.
 export task dir()

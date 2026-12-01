@@ -84,26 +84,97 @@ export task glob_match(name, pat)
         give starts_with(name, slice(pat, 0, length(pat) - 1))
     give name == pat
 
--- ---------- leer antes de editar (política de observación, tomada de deepseek-harness fs-observation-policy) ----------
--- `read` registra en el blackboard el hash del archivo que el modelo vio ("observed:<path>"); `edit` y `write`
--- sobre un archivo existente exigen esa observación y que el archivo no haya cambiado desde entonces (CAS por
--- hash). Es un gate en CÓDIGO, no una regla de prompt: elimina "edita a ciegas y pisa" sin gastar tokens.
-export task file_hash(real)
-    require file.read("workspace")
-    require file.read("workspace/**")
-    give decode(sha256(read_file(real)), "hex")
+-- Fixed native backend: canonical paths, per-owner coverage, OS-exclusive locks and atomic publication.
 
-export task mark_observed(real)
-    require file.read("workspace")
-    require file.read("workspace/**")
-    share file_hash(real) as "observed:" + real
+task invoke(payload)
+    require exec
+    require time
+    let p be proc_spawn("node", ["lib/tools/fs-native.js"], {"stderr": "separate", "line_mode": true})
+    let output be ""
+    let errors be ""
+    let running be true
+    let deadline be now() + 45
+    let failure be ""
+    try
+        proc_send(p, json_encode(payload) + "\n")
+        while running and now() < deadline
+            let ev be select({"p": p}, 2)
+            when ev != nothing
+                when ev["type"] == "exit"
+                    set running to false
+                otherwise when ev["type"] == "stdout"
+                    set output to output + ev["data"]
+                otherwise when ev["type"] == "stderr"
+                    set errors to truncate(errors + ev["data"], 2000)
+    recover err
+        set failure to text(err)
+    proc_close(p)
+    when failure != ""
+        raise(failure)
+    when running
+        raise("[FS_TIMEOUT] filesystem operation exceeded 45 seconds; read current files before retrying")
+    when output == ""
+        raise("[FS_BACKEND] Node filesystem backend failed: " + errors)
+    give json_decode(output)
 
-export task check_observed(real, action)
-    require file.read("workspace")
-    require file.read("workspace/**")
-    observe "observed:" + real as seen
-    let shown be unws(real)
-    when seen == nothing
-        raise(action + " requires reading \"" + shown + "\" first: call read on it (the whole file, or the region you will change), then " + action)
-    when seen != file_hash(real)
-        raise("\"" + shown + "\" changed on disk since you read it (another tool, a build, or the user): read it again, then " + action)
+export task native(payload, owner = nothing, scopes = nothing)
+    require exec
+    require time
+    when owner == nothing or owner == ""
+        when contains(["read", "write", "edit", "patch"], payload["op"])
+            raise("[FS_OWNER_REQUIRED] file tools require a trusted agent/session owner; use the runtime tool dispatcher")
+        set owner to "unobserved"
+    set payload["owner"] to owner
+    set payload["scopes"] to when scopes == nothing then [] otherwise scopes
+    let result be invoke(payload)
+    when contains(result, "changes") and length(result["changes"]) > 0
+        share result["changes"] as "lampson:ui:changes:" + text(owner)
+    when not result["ok"]
+        raise(payload["op"] + ": " + result["error"])
+    give result
+
+export task new_owner()
+    require exec
+    require time
+    give invoke({"op": "identity"})["owner"]
+
+-- Keep an OS lease alive while a service starts; even CLI child interpreters coordinate.
+export task with_service_lock(key, callback)
+    require exec
+    require time
+    let p be proc_spawn("node", ["lib/tools/fs-native.js", "--lease", decode(sha256(key), "hex")], {"stderr": "separate"})
+    let result be nothing
+    let failure be ""
+    try
+        let ev be proc_recv(p, 12)
+        when ev == nothing or ev["type"] != "stdout" or not contains(ev["data"], "ready")
+            raise("service startup lock unavailable")
+        set result to call(callback, {})
+    recover err
+        set failure to text(err)
+    try
+        proc_send(p, "release\n")
+        let deadline be now() + 2
+        while proc_status(p) == "running" and now() < deadline
+            proc_recv(p, 0.1)
+    recover err
+        set failure to when failure == "" then text(err) otherwise failure
+    proc_close(p)
+    when failure != ""
+        raise(failure)
+    give result
+
+-- Pure header extraction runs before patch approval, scope checks and worktree routing.
+export task patch_paths(patch_text)
+    when patch_text == nothing or type_of(patch_text) != "text"
+        raise("patch_text is required")
+    let paths be []
+    each line in split(replace(patch_text, "\r\n", "\n"), "\n")
+        each prefix in ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "]
+            when starts_with(line, prefix)
+                let path be trim(slice(line, length(prefix), length(line)))
+                ws(path)
+                set paths to append(paths, path)
+    when length(paths) == 0
+        raise("patch contains no file headers")
+    give paths

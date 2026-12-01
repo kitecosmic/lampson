@@ -6,6 +6,7 @@
 let buf = Buffer.alloc(0);
 const send = (m) => { const body = Buffer.from(JSON.stringify(m), 'utf8'); process.stdout.write('Content-Length: ' + body.length + '\r\n\r\n'); process.stdout.write(body); };
 let root = '';
+const documents = new Map();
 const uriOf = (rel) => root.replace(/\/$/, '') + '/' + rel;
 process.stdin.on('data', (chunk) => {
   buf = Buffer.concat([buf, chunk]);
@@ -27,15 +28,27 @@ function handle(req) {
   const { id, method, params } = req;
   if (method === 'initialize') {
     root = params.rootUri;
-    send({ jsonrpc: '2.0', id, result: { capabilities: { definitionProvider: true, referencesProvider: true, hoverProvider: true, documentSymbolProvider: true }, serverInfo: { name: 'mock-lsp' } } });
+    send({ jsonrpc: '2.0', id, result: { capabilities: { definitionProvider: true, referencesProvider: true, hoverProvider: true, documentSymbolProvider: true, ...(process.argv.includes('--pull') ? { diagnosticProvider: {} } : {}) }, serverInfo: { name: 'mock-lsp' } } });
     // request del server al cliente: el cliente debe contestar (aunque sea null) y seguir
     send({ jsonrpc: '2.0', id: 'srv-1', method: 'workspace/configuration', params: { items: [{ section: 'mock' }] } });
     return;
   }
   if (method === 'initialized' || method === 'textDocument/didClose' || method === 'exit') return;
   if (method === 'textDocument/didOpen') {
-    send({ jsonrpc: '2.0', method: 'textDocument/publishDiagnostics', params: { uri: params.textDocument.uri, diagnostics: [] } });
+    const doc = params.textDocument;
+    documents.set(doc.uri, doc);
+    if (process.argv.includes('--pull')) return;
+    if (doc.text.includes('NO_DIAGNOSTICS')) return;
+    const diagnostics = [];
+    if (doc.text.includes('ERROR_OLD')) diagnostics.push({ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, severity: 1, code: 'old', message: 'pre-existing error' });
+    if (doc.text.includes('ERROR_NEW')) diagnostics.push({ range: { start: { line: 1, character: 0 }, end: { line: 1, character: 1 } }, severity: 1, code: 'new', message: 'new error' });
+    if (doc.text.includes('STALE_VERSION')) send({ jsonrpc: '2.0', method: 'textDocument/publishDiagnostics', params: { uri: doc.uri, version: doc.version - 1, diagnostics: [{ message: 'obsolete version', severity: 1 }] } });
+    send({ jsonrpc: '2.0', method: 'textDocument/publishDiagnostics', params: { uri: doc.uri, version: doc.version, diagnostics } });
     return;
+  }
+  if (method === 'textDocument/diagnostic') {
+    const doc = documents.get(params.textDocument.uri);
+    return send({ jsonrpc: '2.0', id, result: { kind: 'full', items: doc?.text.includes('ERROR_NEW') ? [{ message: 'pull-only error', severity: 1, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } }] : [] } });
   }
   if (id === 'srv-1') return; // respuesta a nuestro request
   if (method === 'textDocument/definition') {

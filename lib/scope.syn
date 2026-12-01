@@ -13,7 +13,7 @@
 
 use "./tools/common.syn" as c
 
-export let SCOPABLE be ["read", "write", "edit", "ls", "find", "grep"]
+export let SCOPABLE be ["read", "write", "edit", "patch", "ls", "find", "grep"]
 export let ESCAPES be ["bash", "process", "delegate", "lsp", "computer_use"]
 
 -- {ok, real, recursive, error}
@@ -42,6 +42,12 @@ task covers(n, real)
 
 -- "" si la llamada entra en el alcance; si no, el motivo (lo ve el modelo)
 export task violation(name, args, patterns)
+    when name == "patch"
+        each path in c.patch_paths(get(args, "patch_text", ""))
+            let why be violation("write", {"path": path}, patterns)
+            when why != ""
+                give why
+        give ""
     let raw be nothing
     when contains(args, "path")
         set raw to args["path"]

@@ -1,0 +1,12 @@
+-- Rust-regex fallback when ripgrep is not installed. Read-only, no model or shell calls.
+require env("LAMPSON_SEARCH_ARGS")
+require file.read("workspace")
+require file.read("workspace/**")
+require file.read(".lampson/spill")
+require file.read(".lampson/spill/**")
+let args be json_decode(env("LAMPSON_SEARCH_ARGS"))
+let result be grep(args["path"], args["pattern"], {"regex": args["regex"], "max_results": 100000})
+let matches be []
+each m in result["matches"]
+    set matches to append(matches, {"file": m["file"], "line": m["line"], "text": slice(m["text"], 0, 2000)})
+print(json_encode({"matches": matches, "truncated": result["truncated"]}))

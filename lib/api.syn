@@ -310,7 +310,7 @@ export task teams_view()
 
 -- guardar un equipo desde la pantalla: el archivo del equipo y los de sus agentes (los que vienen). Cada agente
 -- conserva lo que su archivo ya tenía y pisa solo lo que se editó. → {ok, error}
-export let TOOL_PRESETS be {"code": ["read", "write", "edit", "ls", "find", "grep", "bash", "todo"], "read": ["read", "ls", "find", "grep", "bash"], "none": []}
+export let TOOL_PRESETS be {"code": ["read", "write", "edit", "patch", "ls", "find", "grep", "lsp", "bash", "todo"], "read": ["read", "ls", "find", "grep", "bash"], "none": []}
 
 -- las aprobaciones, y en un merge o un push pendiente lo que va a pasar (rama, commits, archivos, si choca): se
 -- aprueba sabiendo qué entra, no leyendo el comando

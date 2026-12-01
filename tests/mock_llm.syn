@@ -98,6 +98,22 @@ serve on 8765
         let q be lower(last_user(msgs))
         let tools_seen be count_role(msgs, "tool")
         let n_tools_offered be when contains(b, "tools") then length(b["tools"]) otherwise 0
+        when q == "coding-diagnostics"
+            when tools_seen == 0
+                give reply_tools([tool_call("read", {"path": "src/diagnostic.ts"})])
+            when tools_seen == 1
+                give reply_tools([tool_call("edit", {"path": "src/diagnostic.ts", "old_string": "const value = 1", "new_string": "const value = 2 // ERROR_NEW"})])
+            give reply_text("coding diagnostics: " + text(msgs[length(msgs) - 1]["content"]))
+        when q == "coding-patch"
+            when tools_seen == 0
+                give reply_tools([tool_call("read", {"path": "src/diagnostic.ts"})])
+            when tools_seen == 1
+                give reply_tools([tool_call("patch", {"patch_text": "*** Begin Patch\n*** Update File: src/diagnostic.ts\n@@\n-const value = 2 // ERROR_NEW\n+const value = 3 // ERROR_NEW\n*** Add File: src/created.json\n+{\"ok\":true}\n*** End Patch"})])
+            give reply_text("coding patch: " + text(msgs[length(msgs) - 1]["content"]))
+        when q == "coding-forged-owner"
+            when tools_seen == 0
+                give reply_tools([tool_call("write", {"path": "src/diagnostic.ts", "content": "destroyed", "_owner": "forged-owner"})])
+            give reply_text("coding forged: " + text(msgs[length(msgs) - 1]["content"]))
         let scenarios be ["general-long-task", "general-stalled-task", "general-hard-step-cap", "general-hard-budget-cap", "general-hard-budget-children", "general-children-task"]
         when starts_with(q, "summarize this conversation") and contains(q, "general-")
             let found be where(scenarios, (s) => contains(q, s))
