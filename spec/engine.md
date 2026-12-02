@@ -503,6 +503,9 @@ sabemos que existe. **Documentación pública al final**, con todo probado; mien
 
 ## Bitácora
 
+- **2026-12-02** — 0.5.8. Publicación de continuidad automática, descubrimiento de contexto, configuración del chat y herramientas de código con aislamiento por agente, patch y diagnósticos LSP. Voz fuera de alcance de esta versión.
+
+
 - **2026-12-01** — Herramientas de código: observaciones y cobertura por sesión/agente, bloqueos y control de versiones, lecturas/búsquedas paginadas, patch multiarquivo, preservación de BOM/EOL, diagnósticos de sintaxis y deltas LSP. Permisos, scopes, worktrees y diffs integrados; runner con fixtures descartables. Criterios, verificación y límites en [coding-tools.md](coding-tools.md).
 
 

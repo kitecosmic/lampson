@@ -62,7 +62,7 @@ import urllib.error
 import urllib.request
 
 __all__ = ["Lampson", "LampsonError"]
-__version__ = "0.5.7"
+__version__ = "0.5.8"
 
 
 class LampsonError(Exception):
