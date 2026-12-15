@@ -55,7 +55,7 @@ task invoke_tool(name, args)
     let bound be args
     when contains(["read", "write", "edit", "patch", "find", "grep"], name)
         set bound["_owner"] to "unit-test-session"
-    give call_tool(REG[name], bound)
+    give call_tool(REG[name], tools.bind_context(name, bound))
 
 -- Guardia: los tests de tools escriben y borran dentro de workspace/, así que SOLO corren sobre un
 -- workspace descartable (tests/run.ps1 y tests/run.sh lo montan y dejan el marcador). Nunca sobre el
@@ -1046,13 +1046,17 @@ test "computer: open_url — la barra de direcciones se elige por etiqueta (idio
 test "computer: cada parámetro del SPEC existe en la task de la tool (un arg desconocido muere antes de la tool)"
     -- 2026-09-06: delivery_mode estaba en el schema pero no en computer_tool → «unknown parameter» y el modelo nunca
     -- pudo apretar Enter en Chrome. `wait` ignora los demás args, así que sirve para probar que cada uno se acepta.
-    each k in keys(computer.SPEC["parameters"]["properties"])
+    let public_args be computer.SPEC["parameters"]["properties"]
+    let cfg be {"enabled": true, "grant_profile": false, "max_tabs": 1, "judge_mode": "off"}
+    assert(not contains(public_args, "_computer_config"))
+    each k in keys(public_args)
         when k != "action" and k != "seconds"
-            let args be {"action": "wait", "seconds": 0.1}
+            let args be {"action": "wait", "seconds": 0.1, "_computer_config": cfg}
             set args[k] to "x"
-            let out be text(invoke_tool("computer_use", args))
+            let out be text(call_tool(REG["computer_use"], args))
             assert(starts_with(out, "waited"), k + " → " + out)
-    assert(starts_with(text(invoke_tool("computer_use", {"action": "wait", "seconds": 0.1, "delivery_mode": "foreground"})), "waited"))
+    let foreground be {"action": "wait", "seconds": 0.1, "delivery_mode": "foreground", "_computer_config": cfg}
+    assert(starts_with(text(call_tool(REG["computer_use"], foreground)), "waited"))
 
 test "computer: app=\"chrome\" elige la ventana (la propia primero, nunca las del driver); veredicto del driver en el resultado"
     let wins be [{"pid": 5, "window_id": 50, "app_name": "cua-driver.exe", "title": "Cua.AgentCursorOverlay.default"}, {"pid": 7, "window_id": 70, "app_name": "chrome.exe", "title": "Lampson - Google Chrome"}, {"pid": 7, "window_id": 71, "app_name": "chrome.exe", "title": "Nueva pestaña - Google Chrome"}, {"pid": 9, "window_id": 90, "app_name": "notepad.exe", "title": "Sin título: Bloc de notas"}]

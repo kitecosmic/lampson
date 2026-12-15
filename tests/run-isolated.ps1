@@ -23,7 +23,7 @@ $env:LAMPSON_RUN_BUDGET_TOKENS = '0'
 Remove-Item Env:LAMPSON_COMPACT_AT,Env:LAMPSON_CONTEXT_WINDOW,Env:LAMPSON_LSP_CONFIG,Env:LAMPSON_MCP_CONFIG -ErrorAction SilentlyContinue
 $script:code = 0
 $selected = @($Only.Split(',') | Where-Object { $_ })
-$known = @('unit','context','modelcontext','coding-tools','processes','terminal-editor','web-terminals','computer-readonly','mcp','lsp','fetch','coding-integration','agents','runtime','api','composer','navigation','webchat','subagent-limits','continuation','sdk-js','sdk-python','settings-browser')
+$known = @('unit','context','modelcontext','coding-tools','processes','terminal-editor','web-terminals','computer-readonly','settings-global','mcp','lsp','fetch','coding-integration','agents','runtime','api','composer','navigation','webchat','subagent-limits','continuation','sdk-js','sdk-python','settings-browser')
 foreach ($name in $selected) { if ($known -notcontains $name) { throw ('Unknown check group: ' + $name) } }
 function Run-Step($name, [scriptblock]$action) {
     if ($selected.Count -gt 0 -and $selected -notcontains $name) { return }
@@ -39,6 +39,7 @@ Run-Step processes { synsema run proc_test.syn }
 Run-Step terminal-editor { synsema run tty_test.syn }
 Run-Step web-terminals { synsema run term_test.syn }
 Run-Step computer-readonly { synsema run computer_test.syn }
+Run-Step settings-global { & (Get-Process -Id $PID).Path -NoProfile -File tests/settings-global.ps1 }
 $env:LAMPSON_MCP_CONFIG = '.lampson/tmp/mcp_test.json'
 Run-Step mcp { synsema run mcp_test.syn }
 $env:LAMPSON_MCP_CONFIG = ''

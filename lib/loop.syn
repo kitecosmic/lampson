@@ -36,6 +36,7 @@ use "./scope.syn" as scope
 use "./worktree.syn" as worktree
 use "./tools/common.syn" as filetools
 use "./lsp.syn" as lsp
+use "./tools.syn" as tools
 
 let MAX_ERRORS_PER_TURN be 8
 -- capturas de computer_use (lib/computer.syn): el driver las deja en el blackboard "computer:screenshot" y acá van al
@@ -448,7 +449,7 @@ task execute(tc, opts, on_event)
             set targs["_scope"] to when contains(opts, "scope") then opts["scope"] otherwise ""
             set out to text(call_tool(registry[name], targs))
         otherwise
-            set out to text(call_tool(registry[name], args))
+            set out to text(call_tool(registry[name], tools.bind_context(name, args)))
     recover err
         set out to "ERROR: " + err
     when contains(["write", "edit", "patch"], name)

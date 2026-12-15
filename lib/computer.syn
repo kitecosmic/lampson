@@ -83,11 +83,8 @@ export task enabled()
     require env("LAMPSON_*")
     give truthy(settings.values()["computer_use"])
 
-export task max_tabs()
-    require file.read(".lampson")
-    require file.read(".lampson/**")
-    require env("LAMPSON_*")
-    let v be trim(text(settings.values()["computer_max_tabs"]))
+task parse_tab_limit(value)
+    let v be trim(text(value))
     when v == ""
         give DEFAULT_MAX_TABS
     try
@@ -98,11 +95,26 @@ export task max_tabs()
     recover err
         give DEFAULT_MAX_TABS
 
-export task grant_profile()
+-- Solo el dispatcher y los entrypoints de confianza leen el archivo de configuración.
+export task config()
     require file.read(".lampson")
     require file.read(".lampson/**")
+    require file.read(".lampson/global")
+    require file.read(".lampson/global/**")
     require env("LAMPSON_*")
-    give truthy(settings.values()["computer_grant_profile"])
+    let values be settings.values()
+    give {
+        "enabled": truthy(values["computer_use"]),
+        "grant_profile": truthy(values["computer_grant_profile"]),
+        "max_tabs": parse_tab_limit(values["computer_max_tabs"]),
+        "judge_mode": judge_mode()
+    }
+
+export task max_tabs()
+    give config()["max_tabs"]
+
+export task grant_profile()
+    give config()["grant_profile"]
 
 -- ---------- el juez (acción `act`, lib/computer_judge.syn) ----------
 -- El juez es una configuración de Lampson (lib/judge.syn: ⚙ → Juez de decisión, /judge), no de computer use; estos
@@ -191,7 +203,7 @@ export task state()
     give st
 
 -- {enabled, installed, path, version, ok, checks: [{label, status, message}], error, install, max_tabs, grant_profile, running}
-export task status()
+export task status(tool_config = nothing)
     require exec
     require time
     require env("LAMPSON_*")
@@ -200,7 +212,8 @@ export task status()
     require file.read(".lampson/**")
     let path be driver()
     let st be state()
-    let out be {"enabled": enabled(), "installed": path != "", "path": path, "version": "", "ok": false, "checks": [], "error": nothing, "install": install_commands(), "max_tabs": max_tabs(), "grant_profile": grant_profile(), "running": false, "driver_error": nothing, "judge": judge_status()}
+    let cfg be when tool_config == nothing then config() otherwise tool_config
+    let out be {"enabled": cfg["enabled"], "installed": path != "", "path": path, "version": "", "ok": false, "checks": [], "error": nothing, "install": install_commands(), "max_tabs": cfg["max_tabs"], "grant_profile": cfg["grant_profile"], "running": false, "driver_error": nothing, "judge": when tool_config == nothing then judge_status() otherwise nothing}
     when st != nothing
         set out["running"] to st["status"] == "ready"
         set out["driver_error"] to st["error"]
@@ -325,7 +338,7 @@ agent CuaSup
         bus_unsubscribe(sub)
 
 -- arranque perezoso: en la primera llamada de la tool; espera hasta 20 s a que el driver conteste
-export task ensure_started()
+export task ensure_started(allow_profile = nothing)
     require exec
     require time
     require env("LAMPSON_*")
@@ -344,7 +357,8 @@ export task ensure_started()
         set starting to st["status"] == "starting"
     when not starting
         let args be ["mcp"]
-        when grant_profile()
+        let granted be when allow_profile == nothing then grant_profile() otherwise allow_profile
+        when granted
             set args to append(append(args, "--grant"), "existing-profile")
         spawn CuaSup with command = path, args_json = json_encode(args), env_json = json_encode(TELEMETRY_OFF)
     let waited be 0
@@ -484,13 +498,10 @@ export task tab_budget(ids, tab_id, cap)
         give {"ok": false, "ids": cur, "why": "DENIED by policy: tab budget reached (" + text(cap) + " tabs this run: " + join(cur, ", ") + "). Reuse one of them — navigate(target_id, tab_id=<one of those>, url=…) — instead of taking another tab. The user can raise computer_max_tabs in the configuration."}
     give {"ok": true, "ids": append(cur, tab_id), "why": nothing}
 
-task tab_check(tab_id)
-    require file.read(".lampson")
-    require file.read(".lampson/**")
-    require env("LAMPSON_*")
+task tab_check(tab_id, limit)
     observe "computer:tabs" as st
     let ids be when st == nothing then [] otherwise st["ids"]
-    let v be tab_budget(ids, text(tab_id), max_tabs())
+    let v be tab_budget(ids, text(tab_id), limit)
     when not v["ok"]
         give v["why"]
     share {"ids": v["ids"]} as "computer:tabs"
@@ -579,7 +590,7 @@ task page_target(a, act)
     give {"target_id": text(a["target_id"]), "tab_id": text(a["tab_id"]), "session": SESSION}
 
 -- {tool, args} para el driver, o raise con el porqué
-export task map_action(act, a)
+export task map_action(act, a, allow_profile = nothing)
     require file.read(".lampson")
     require file.read(".lampson/**")
     require env("LAMPSON_*")
@@ -691,7 +702,8 @@ export task map_action(act, a)
         need(a, "pid", act)
         let prof be when has(a, "profile") then lower(text(a["profile"])) otherwise "isolated"
         when prof == "existing"
-            when not grant_profile()
+            let granted be when allow_profile == nothing then grant_profile() otherwise allow_profile
+            when not granted
                 raise("attaching to the user's signed-in browser is off: the user can turn on «use my open browser» (computer_grant_profile) in the Computer use configuration and restart lampson; meanwhile use profile=isolated (a separate browser window with its own profile)")
             need(a, "window_id", act)
             give {"tool": "browser_prepare", "args": {"pid": int(a, "pid"), "window_id": int(a, "window_id"), "session": SESSION, "strategy": {"kind": "existing_profile"}}}
@@ -748,7 +760,7 @@ export task map_action(act, a)
     raise("unknown action '" + text(act) + "'. Actions: " + join(ACTIONS, ", "))
 
 -- guardas antes de tocar el driver: nothing si pasa, si no el texto para el modelo
-export task guard(act, a)
+export task guard(act, a, limit = nothing)
     require file.read(".lampson")
     require file.read(".lampson/**")
     require env("LAMPSON_*")
@@ -758,7 +770,7 @@ export task guard(act, a)
             give v
         -- pestaña nueva en la ventana propia: cuenta contra el tope como las del navegador aislado
         when combo_kind(a["keys"]) == "new_tab"
-            give tab_check("own-tab-" + text(floor(now() * 1000)))
+            give tab_check("own-tab-" + text(floor(now() * 1000)), when limit == nothing then max_tabs() otherwise limit)
         give nothing
     when act == "key" and has(a, "key")
         let md be mods(a)
@@ -768,7 +780,7 @@ export task guard(act, a)
     when act == "type" and has(a, "text")
         give typed_verdict(a["text"])
     when act == "navigate" and has(a, "tab_id")
-        give tab_check(a["tab_id"])
+        give tab_check(a["tab_id"], when limit == nothing then max_tabs() otherwise limit)
     give nothing
 
 -- ¿es la ventana del navegador donde el usuario tiene el chat de Lampson? (título de la pestaña activa = "Lampson")
@@ -800,7 +812,7 @@ export task pick_omnibox(elements)
 -- open_url: ir a una URL en una ventana de navegador nativa en UNA llamada — clic en la barra (el foco puede haber
 -- quedado en la página), set_value, return en foreground, espera, título nuevo. Antes eran 4-5 llamadas del modelo
 -- y el Enter se perdía cuando el foco no estaba en la barra (2026-09-06: 25 pasos y 390k tokens para una búsqueda).
-task open_url(a)
+task open_url(a, allow_profile)
     require exec
     require time
     require env("LAMPSON_*")
@@ -815,7 +827,7 @@ task open_url(a)
     let url be trim(text(a["url"]))
     when not starts_with(lower(url), "http://") and not starts_with(lower(url), "https://") and not starts_with(lower(url), "data:") and not starts_with(lower(url), "about:")
         set url to "https://" + url
-    ensure_started()
+    ensure_started(allow_profile)
     forget_dead_own_window()
     let lg be live_guard("set_value", a)
     when lg != nothing
@@ -959,10 +971,10 @@ task recover_target(t)
     give nt
 
 -- llamada de página con recuperación del permiso: {res, t (los ids vigentes), note}
-task page_rpc(t, tool, args)
+task page_rpc(t, tool, args, allow_profile)
     require time
     let res be parse_result(rpc_call(tool, args))
-    when not grant_lost(res["text"])
+    when not allow_profile or not grant_lost(res["text"])
         give {"res": res, "t": t, "note": ""}
     let nt be recover_target(t)
     when nt == nothing
@@ -997,17 +1009,18 @@ task judge_option(wanted, field_name, opts)
 -- ella. Antes eran 3 llamadas por desplegable (2026-09-06: un form de Airtable con 12 desplegables agotó los 40 pasos).
 -- ref O name (el nombre accesible del combobox: se resuelve con un snapshot nuevo — sirve cuando los refs viejos
 -- ya no valen, p. ej. en page_fill). Si la opción no existe, lista las que hay y cierra la lista con Escape.
-task page_select(a)
+task page_select(a, cfg)
     require exec
     require time
     require env("LAMPSON_*")
     require env("OS")
     require file.read(".lampson")
     require file.read(".lampson/**")
+    let allow_profile be cfg["grant_profile"]
     need(a, "option", "page_select")
     let t be page_target(a, "page_select")
     let want be lower(trim(text(a["option"])))
-    ensure_started()
+    ensure_started(allow_profile)
     share true as "computer:grant"
     let ref be when has(a, "ref") then text(a["ref"]) otherwise nothing
     when ref == nothing
@@ -1015,7 +1028,7 @@ task page_select(a)
         set ref to ref_by_name(t, a["name"], ["combobox", "listbox", "button", "menuitem"])
         when ref == nothing
             give "ERROR: no dropdown named \"" + text(a["name"]) + "\" on the page — page(query=\"" + text(a["name"]) + "\") to see what is there"
-    let first be page_rpc(t, "browser_click", {"target_id": t["target_id"], "tab_id": t["tab_id"], "session": SESSION, "ref": ref})
+    let first be page_rpc(t, "browser_click", {"target_id": t["target_id"], "tab_id": t["tab_id"], "session": SESSION, "ref": ref}, allow_profile)
     set t to first["t"]
     let ck be first["res"]
     when ck["is_error"]
@@ -1044,7 +1057,7 @@ task page_select(a)
     -- ninguna opción coincide por texto («6 a 10 personas» contra «6-10»): con el juez encendido, que elija él entre
     -- las opciones que hay — solo si pasa la compuerta; si duda, el LLM ve la lista como siempre
     let judged be ""
-    when hit == nothing and length(opts_seen) > 1 and judge_on()
+    when hit == nothing and length(opts_seen) > 1 and cfg["judge_mode"] != "off" and judge_available()
         let pick be judge_option(text(a["option"]), when has(a, "name") then text(a["name"]) otherwise ref, opts_seen)
         when pick["hit"] != nothing
             set hit to pick["hit"]
@@ -1066,7 +1079,7 @@ task page_select(a)
 -- Los campos de texto van primero con sus refs (los refs sobreviven a tipear); los desplegables después, y por
 -- `name` mejor que por ref (cada selección toma snapshots nuevos y los refs viejos dejan de valer).
 -- 2026-09-06: 22 campos de texto = 22 llamadas y el turno se agotó a los 40 pasos.
-task page_fill(a)
+task page_fill(a, cfg)
     require exec
     require time
     require env("LAMPSON_*")
@@ -1078,7 +1091,7 @@ task page_fill(a)
     let fields be a["fields"]
     when type_of(fields) != "list"
         raise("page_fill: fields must be a list of {ref or name, text or option}")
-    ensure_started()
+    ensure_started(cfg["grant_profile"])
     share true as "computer:grant"
     let lines be []
     let done be 0
@@ -1096,7 +1109,7 @@ task page_fill(a)
                 let m be {"target_id": t["target_id"], "tab_id": t["tab_id"], "session": SESSION, "ref": ref, "text": text(f["text"])}
                 when has(f, "replace")
                     set m["replace"] to f["replace"] == true
-                let pr be page_rpc(t, "browser_type", m)
+                let pr be page_rpc(t, "browser_type", m, cfg["grant_profile"])
                 set t to pr["t"]
                 let r be pr["res"]
                 when pr["note"] != ""
@@ -1115,7 +1128,7 @@ task page_fill(a)
                 set sa["name"] to f["name"]
             otherwise when has(f, "ref")
                 set sa["ref"] to f["ref"]
-            let r be page_select(sa)
+            let r be page_select(sa, cfg)
             when starts_with(r, "selected")
                 set done to done + 1
                 set lines to append(lines, "✓ " + r)
@@ -1448,7 +1461,7 @@ task act_observe(a, is_page, t, want)
     give r
 
 -- ejecutar el candidato elegido → {ok, text, t}
-task act_execute(cand, a, is_page, t, obs, want)
+task act_execute(cand, a, is_page, t, obs, want, allow_profile)
     require time
     when is_page
         let tool be when cand["action"] == "set_text" then "browser_type" otherwise "browser_click"
@@ -1456,7 +1469,7 @@ task act_execute(cand, a, is_page, t, obs, want)
         when tool == "browser_type"
             set m["text"] to want
             set m["replace"] to true
-        let pr be page_rpc(t, tool, m)
+        let pr be page_rpc(t, tool, m, allow_profile)
         let r be pr["res"]
         sleep(0.5)
         let bad be r["is_error"] or starts_with(lower(r["text"]), "refused")
@@ -1537,7 +1550,7 @@ task decided(d)
         give false
     give d["g"]["verdict"] == "act"
 
-task act_run(a)
+task act_run(a, cfg)
     require exec
     require time
     require judge
@@ -1547,7 +1560,8 @@ task act_run(a)
     require file.read(".lampson/**")
     need(a, "goal", "act")
     let is_page be has(a, "target_id") and has(a, "tab_id")
-    let mode be judge_mode()
+    let mode be cfg["judge_mode"]
+    let allow_profile be cfg["grant_profile"]
     when mode == "off"
         give "act needs the decision judge, and it is OFF in this session: drive by hand — " + by_hand(is_page) + ". The user can turn the judge on (Jev or local Laya) in ⚙ → Juez de decisión, or with /judge in the terminal."
     when not judge_available()
@@ -1565,7 +1579,7 @@ task act_run(a)
         set steps to 1
     when steps > cj.MAX_STEPS
         set steps to cj.MAX_STEPS
-    ensure_started()
+    ensure_started(allow_profile)
     forget_dead_own_window()
     when not is_page
         let lg be live_guard("set_value", a)
@@ -1611,7 +1625,7 @@ task act_run(a)
                 set halt to true
             otherwise when g["verdict"] == "act"
                 let c be cj.find(obs["cands"], g["id"])
-                let ex be act_execute(c, a, is_page, t, obs, want)
+                let ex be act_execute(c, a, is_page, t, obs, want, allow_profile)
                 when is_page
                     set t to ex["t"]
                 set step to step + 1
@@ -1656,7 +1670,7 @@ task act_run(a)
             set out to out + "\n(NEW ids from now on: target_id " + t["target_id"] + ", tab_id " + t["tab_id"] + ")"
     give out
 
-task judge_act(a)
+task judge_act(a, cfg)
     require exec
     require time
     require judge
@@ -1664,7 +1678,7 @@ task judge_act(a)
     require env("OS")
     require file.read(".lampson")
     require file.read(".lampson/**")
-    give act_run(a)
+    give act_run(a, cfg)
 
 -- una línea legible del destino (log, aprobación, etiqueta de la captura)
 export task describe(a)
@@ -1698,21 +1712,21 @@ export task describe(a)
         set parts to append(parts, "(foreground)")
     give join(parts, " ")
 
-task status_text()
+task status_text(cfg)
     require exec
     require time
     require env("LAMPSON_*")
     require env("OS")
     require file.read(".lampson")
     require file.read(".lampson/**")
-    let s be status()
+    let s be status(cfg)
     when not s["installed"]
         give "computer use: ON in the configuration but the driver is NOT installed. " + not_installed_text()
     let bad be where(s["checks"], (k) => k["status"] != "ok" and k["status"] != "skip")
     give "computer use: on · driver " + s["version"] + " at " + s["path"] + " · " + (when s["ok"] then "healthy" otherwise "doctor reports problems: " + join(apply((k) => k["label"] + " (" + k["message"] + ")", bad), "; ")) + " · " + (when s["running"] then "connected" otherwise "not started yet (starts on the first action)") + " · tab budget " + text(s["max_tabs"]) + " · attach to the user's open browser: " + (when s["grant_profile"] then "allowed" otherwise "off (isolated browser)")
 
 -- la tool: action + args del modelo → texto para el modelo (capturas al blackboard)
-export task call(action, a)
+export task call(action, a, tool_config = nothing)
     require exec
     require time
     require env("LAMPSON_*")
@@ -1721,8 +1735,10 @@ export task call(action, a)
     require file.read(".lampson/**")
     let act be when action == nothing then "" otherwise lower(trim(text(action)))
     let args be when a == nothing then {} otherwise a
+    let cfg be when tool_config == nothing then config() otherwise tool_config
+    let allow_profile be cfg["grant_profile"]
     when act == "status"
-        give status_text()
+        give status_text(cfg)
     when act == "wait"
         let s be when has(args, "seconds") then num(args, "seconds") otherwise 1
         when s < 0.1
@@ -1735,7 +1751,7 @@ export task call(action, a)
         raise("unknown action '" + act + "'. Actions: " + join(ACTIONS, ", "))
     -- app="chrome" → pid/window_id (la ventana propia del agente primero)
     when has(args, "app") and not has(args, "pid") and act != "launch"
-        ensure_started()
+        ensure_started(allow_profile)
         let w be pick_window(window_list(), args["app"], own_window())
         when w == nothing
             give "ERROR: no on-screen window matches app \"" + text(args["app"]) + "\" — run `windows` and use its pid/window_id (or launch it)"
@@ -1755,21 +1771,21 @@ export task call(action, a)
     -- ctrl+n con una ventana propia registrada: comprobar que siga viva antes de rechazarlo
     when act == "hotkey" and has(args, "keys")
         when combo_kind(args["keys"]) == "own_window" and own_window() != nothing
-            ensure_started()
+            ensure_started(allow_profile)
             forget_dead_own_window()
-    let g be guard(act, args)
+    let g be guard(act, args, cfg["max_tabs"])
     when g != nothing
         give g
     when act == "open_url"
-        give open_url(args)
+        give open_url(args, allow_profile)
     when act == "page_select"
-        give page_select(args)
+        give page_select(args, cfg)
     when act == "page_fill"
-        give page_fill(args)
+        give page_fill(args, cfg)
     when act == "act"
-        give judge_act(args)
-    let m be map_action(act, args)
-    ensure_started()
+        give judge_act(args, cfg)
+    let m be map_action(act, args, allow_profile)
+    ensure_started(allow_profile)
     forget_dead_own_window()
     let lg be live_guard(act, args)
     when lg != nothing
@@ -1783,9 +1799,9 @@ export task call(action, a)
     let res be parse_result(rpc_call(m["tool"], m["args"]))
     let note be ""
     -- acciones de página: si el permiso del perfil existente caducó, re-atar y reintentar con ids nuevos
-    when contains(m["args"], "target_id") and contains(m["args"], "tab_id")
+    when allow_profile and contains(m["args"], "target_id") and contains(m["args"], "tab_id")
         when grant_lost(res["text"])
-            let rec be page_rpc({"target_id": m["args"]["target_id"], "tab_id": m["args"]["tab_id"]}, m["tool"], m["args"])
+            let rec be page_rpc({"target_id": m["args"]["target_id"], "tab_id": m["args"]["tab_id"]}, m["tool"], m["args"], allow_profile)
             set res to rec["res"]
             set note to note + rec["note"]
             when rec["note"] != ""
@@ -1844,7 +1860,7 @@ export task call(action, a)
             when own != nothing
                 when same_window(own, args)
                     let uniq be "lampson-" + text(floor(now() * 1000))
-                    open_url({"pid": own["pid"], "window_id": own["window_id"], "url": "data:text/html,<title>" + uniq + "</title>"})
+                    open_url({"pid": own["pid"], "window_id": own["window_id"], "url": "data:text/html,<title>" + uniq + "</title>"}, allow_profile)
                     set res to parse_result(rpc_call(m["tool"], m["args"]))
                     set note to note + "\n(the window showed a page whose title other tabs share, so it was pointed to a blank page first: navigate(target_id, tab_id, url) to your page now)"
     -- ctrl+n en el navegador del usuario: la ventana nueva es la del agente — se registra y se le dice cuál es.

@@ -81,7 +81,7 @@ task scan_root(root, acc, hidden)
     give out
 
 -- índice: map name → {name, description, path, source}
-export task index()
+export task index(computer_available = nothing)
     require exec
     require time
     require env("LAMPSON_*")
@@ -92,7 +92,8 @@ export task index()
     require file.read("workspace/**")
     require file.read(".lampson")
     require file.read(".lampson/**")
-    let hidden be when computer.available() then [] otherwise ["computer_use"]
+    let available be when computer_available == nothing then computer.available() otherwise computer_available
+    let hidden be when available then [] otherwise ["computer_use"]
     let acc be {}
     each r in ROOTS
         set acc to scan_root(r, acc, hidden)
@@ -109,7 +110,7 @@ export task prompt_section(idx)
         set lines to append(lines, "- " + n + " (" + s["source"] + "): " + s["description"])
     give join(lines, "\n")
 
-export task load(name)
+export task load(name, computer_available = nothing)
     require exec
     require time
     require env("LAMPSON_*")
@@ -120,7 +121,7 @@ export task load(name)
     require file.read("workspace/**")
     require file.read(".lampson")
     require file.read(".lampson/**")
-    let idx be index()
+    let idx be index(computer_available)
     when not contains(idx, name)
         raise("unknown skill '" + name + "'. Available: " + join(sort_by(keys(idx), (n) => n), ", "))
     let s be idx[name]
@@ -170,7 +171,7 @@ task tail_out(s)
         give slice(t, length(t) - 3000, length(t))
     give t
 
-export task install(source, name, scope)
+export task install(source, name, scope, computer_available = nothing)
     require exec
     require time
     require env("LAMPSON_*")
@@ -191,7 +192,7 @@ export task install(source, name, scope)
         set argv to append(argv, "-g")
         ensure_global_mount()
     let r be run(shell_exe(), ["-c", "CI=1 npx " + join(argv, " ") + " 2>&1"], 240, {"cwd": when global then "." otherwise "workspace"})
-    let idx be index()
+    let idx be index(computer_available)
     when contains(idx, name)
         give "installed skill '" + name + "' (" + (when global then "global: ~/.agents/skills, available in every project" otherwise "project: ./.agents/skills") + "). It is in the skills index now — call skill(name=\"" + name + "\") to load it.\n" + tail_out(r["stdout"])
     give "npx skills finished (exit " + text(r["exit_code"]) + ") but '" + name + "' is not in the skills index. Output:\n" + tail_out(r["stdout"])
