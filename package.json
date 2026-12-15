@@ -27,6 +27,7 @@
     "sdk/index.mjs",
     "sdk/index.d.ts",
     "sdk/voice.js",
+    "spec/voice.md",
     "lib/",
     "public/",
     "skills/",
