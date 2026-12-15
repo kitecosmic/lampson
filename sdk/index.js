@@ -47,6 +47,7 @@ const { spawn } = require('child_process');
 const crypto = require('crypto');
 const path = require('path');
 const readline = require('readline');
+const VoiceSession = require('./voice');
 
 class LampsonError extends Error {
   constructor(message, details) {
@@ -87,15 +88,15 @@ class HttpTransport {
   headers(extra) {
     return Object.assign({ Authorization: 'Bearer ' + this.key, 'Content-Type': 'application/json' }, extra || {});
   }
-  async request(method, p, body, extraHeaders) {
+  async request(method, p, body, extraHeaders, signal) {
     const res = await this.fetch(this.base + '/v1' + p, {
       method, headers: this.headers(extraHeaders), body: body == null ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(this.timeout),
+      signal: signal || AbortSignal.timeout(this.timeout),
     });
     return res;
   }
-  async json(method, p, body) {
-    const res = await this.request(method, p, body);
+  async json(method, p, body, signal) {
+    const res = await this.request(method, p, body, undefined, signal);
     const text = await res.text();
     let data;
     try { data = text ? JSON.parse(text) : {}; } catch { data = { error: text }; }
@@ -493,6 +494,10 @@ class Lampson {
     const env = this.withTools(envelope(this.withAgent(msg)));
     if (env.callback) throw new TypeError('stream does not take a callback (use ask)');
     yield* this.transport.stream(env);
+  }
+  voice({ agent, to, thread, session } = {}) {
+    if (!(this.transport instanceof HttpTransport)) throw new Error('Voice sessions require the server transport.');
+    return new VoiceSession(this.transport, { to: agent || to || this.agent || undefined, thread, session });
   }
   /**
    * Local mode: a function of your app as a tool. The AI SDK shape: { description, inputSchema (zod or JSON Schema)

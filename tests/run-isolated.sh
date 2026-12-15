@@ -16,6 +16,7 @@ run_step terminal-editor synsema run tty_test.syn
 run_step web-terminals synsema run term_test.syn
 run_step computer-readonly synsema run computer_test.syn
 run_step dictation node tests/dictation_test.mjs
+run_step voice node tests/voice_test.mjs
 export LAMPSON_MCP_CONFIG=.lampson/tmp/mcp_test.json
 run_step mcp synsema run mcp_test.syn
 unset LAMPSON_MCP_CONFIG

@@ -14,10 +14,14 @@ export task enqueue(sid, item)
         give false
     give mailbox.enqueue_active("web:" + sid, item)
 
-export task stop_pending(sid)
-    give length(where(mailbox.peek("web:" + sid), (it) => it["kind"] == "stop")) > 0
+task stops_run(item, run_id)
+    let requested be get(item, "run", "")
+    give item["kind"] == "stop" and (requested == "" or requested == run_id)
 
-task deliver(sobre, hooks)
+task stop_pending(sid, run_id)
+    give length(where(mailbox.peek("web:" + sid), (it) => stops_run(it, run_id))) > 0
+
+task deliver(sobre, hooks, run_id)
     require db(".lampson/teams.db")
     require net
     require net("0.0.0.0/0")
@@ -53,7 +57,7 @@ task deliver(sobre, hooks)
         let halt be false
         each it in mailbox.take(k)
             when it["kind"] == "stop"
-                set halt to true
+                set halt to halt or stops_run(it, run_id)
             otherwise
                 set msgs to append(msgs, {"role": "user", "content": it["text"], "images": it["images"]})
                 call(cb, {"kind": "user_input", "data": it, "tag": ""})
@@ -85,12 +89,12 @@ task deliver(sobre, hooks)
     -- Como Hermes/DeepSeek/OpenCode: el texto entra en el próximo paso del modelo, tras el lote.
     -- Entre herramientas solo se consulta Detener; no se acusa una indicación como incorporada antes de tiempo.
     task control(step, tag)
-        when stop_pending(sid)
+        when stop_pending(sid, run_id)
             give inputs(step, tag)
         give nothing
     set opts["control_fn"] to control
     task stop_requested()
-        give stop_pending(sid)
+        give stop_pending(sid, run_id)
     set opts["stop_pending_fn"] to stop_requested
     set opts["final_inbox_fn"] to final_inbox
     set ctx["opts"] to opts
@@ -127,7 +131,7 @@ task deliver(sobre, hooks)
             set result to {"text": note, "stopped": "compacted"}
             when mailbox.release(k)
                 set running to false
-        otherwise when starts_with(trim(sobre["text"]), "!")
+        otherwise when not get(sobre, "voice", false) and starts_with(trim(sobre["text"]), "!")
             -- El comando lo escribió el usuario: misma autorización explícita que la puerta web original.
             let cmd be trim(slice(trim(sobre["text"]), 1, length(trim(sobre["text"]))))
             let tc be {"id": "user", "name": "bash", "args": {"command": cmd}}
@@ -246,6 +250,8 @@ export task begin(body)
                     set entry to {"media_type": entry["media_type"], "data": entry["data"], "w": floor(number(im["w"])), "h": floor(number(im["h"]))}
                 set images to append(images, entry)
     let envelope be {"to": want, "session": text(get(body, "session", "")), "from": {"id": "", "name": "", "kind": "human"}, "text": body["message"], "images": images, "channel": "web", "meta": {}}
+    when get(body, "voice", false) == true
+        set envelope["voice"] to true
     give start(envelope, {"mode": mode, "provider": lower(text(get(body, "provider", ""))), "model": text(get(body, "model", "")), "await_subagents": true})
 
 export task start(sobre, options)
@@ -293,7 +299,7 @@ export task start(sobre, options)
     try
         -- La sesión existe en disco ANTES de arrancar el worker o devolver su identificador.
         runtime.save(o, msgs)
-        state_set("wc:run:" + run_id, {"session": sid, "active": true, "base": where(msgs, (m) => m["role"] != "system")})
+        state_set("wc:run:" + run_id, {"session": sid, "active": true, "base": where(msgs, (m) => m["role"] != "system"), "voice": get(sobre, "voice", false)})
         state_set("wc:current:" + sid, run_id)
         let envelope be sobre
         set envelope["session"] to sid
@@ -338,11 +344,17 @@ export task work(spec_json)
         emit("mode", {"agent": info["agent"], "permission": info["mode"], "provider": info["provider"], "model": info["model"], "has_key": info["has_key"]}, "")
     task ask_web(name, args, why)
         let id be approvals.open("chat", permission.describe_call(name, args), why, 180)
+        let pending be run_info(run_id)
+        set pending["approval"] to id
+        state_set("wc:run:" + run_id, pending)
         emit("approval_request", {"id": id, "name": name, "args": args, "why": why, "timeout": 180}, "")
         let t0 be now()
         task stopped()
-            give stop_pending(sid)
+            give stop_pending(sid, run_id)
         let ok be approvals.wait(id, 180, stopped)
+        let finished be run_info(run_id)
+        set finished["approval"] to ""
+        state_set("wc:run:" + run_id, finished)
         emit("approval_result", {"id": id, "approved": ok, "timeout": (not ok) and now() - t0 >= 179}, "")
         give ok
     let hooks be spec["options"]
@@ -351,7 +363,7 @@ export task work(spec_json)
     set hooks["ask_fn"] to ask_web
     let result be nothing
     try
-        set result to deliver(spec["sobre"], hooks)
+        set result to deliver(spec["sobre"], hooks, run_id)
     recover err
         mailbox.release("web:" + sid)
         emit("error", text(err), "")

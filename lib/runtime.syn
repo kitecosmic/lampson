@@ -647,7 +647,10 @@ export task open(sobre, hooks)
         set sid to ""
     when sid == ""
         set sid to thread_session(ctx["agent"], thread)
-    let messages be [ctx["system"]]
+    let system be ctx["system"]
+    when field(sobre, "voice", false) == true
+        set system["content"] to system["content"] + "\n\nThis turn is spoken. Answer naturally and concisely in the user's language. Use short sentences. Speak numbers and abbreviations naturally. Avoid Markdown, tables, raw URLs and code in the spoken reply. Describe files or results you produced and say when a decision from the user is needed."
+    let messages be [system]
     let note be ""
     -- un asiento de equipo arranca cada turno con la conversación limpia (la misma sesión: su traza sigue entera):
     -- lo anterior lo cuentan el tablero, el registro, git y su nota (lib/teams.syn → fresh_turn, turn_text)
@@ -657,7 +660,7 @@ export task open(sobre, hooks)
     otherwise when sid != ""
         let doc be session.load(sid)
         let prev be doc["messages"]
-        set messages to [ctx["system"]] + slice(prev, 1, length(prev))
+        set messages to [system] + slice(prev, 1, length(prev))
         when thread == "" and space == "" and contains(doc["meta"], "thread")
             set thread to text(doc["meta"]["thread"])
         -- sesión guardada por otra corrida de lampson: sus procesos ya no viven — decírselo al modelo (una vez)

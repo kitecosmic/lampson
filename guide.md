@@ -584,6 +584,25 @@ The local recording and transcript files are removed after the transcription.
 `LAMPSON_DICTATION_OPENAI_KEY` can supply the remote key without storing it in the web settings.
 `LAMPSON_DICTATION_OPENAI_URL` optionally selects an OpenAI-compatible transcription endpoint.
 
+### Voice mode
+
+Open **Modo voz** in the composer to start listening in the current conversation.
+Lampson submits after a pause in speech and listens again when the reply finishes.
+**Enviar audio** submits immediately.
+Returning to chat pauses voice playback while the agent keeps working. Reopen **Modo voz**
+in the same conversation to hear the pending reply. Use **Interrumpir** to request a stop.
+The voice screen follows the microphone and speaker levels and shows any approval
+the agent needs. **Interrumpir** stops playback immediately and requests a stop
+if the agent is still working. The conversation stays in the current chat.
+Lampson uses the transcriber configured under **Dictado**. On Windows it uses an
+installed system voice by default. To use [Piper](https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/CLI.md), set `LAMPSON_VOICE_PIPER_MODEL`
+to the path to an ONNX voice with its matching `.onnx.json` alongside it. Set
+`LAMPSON_VOICE_PIPER_CLI` if the executable is outside PATH. The Windows voice
+language defaults to `es` and can be set with `LAMPSON_VOICE_LANGUAGE`.
+
+See [the voice API](spec/voice.md) to give a device its own microphone, playback
+and conversation controls.
+
 ### Plugins (your own tools)
 
 `lib/plugins.syn`. Synsema has no dynamic `use` (on purpose: no supply chain inside the process), so a plugin

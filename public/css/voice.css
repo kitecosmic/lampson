@@ -1,0 +1,126 @@
+.voice-panel {
+  --voice: #a1ffda;
+  --reply: #ff9c69;
+  position:fixed;
+  inset:0;
+  width:100%;
+  height:100%;
+  max-width:none;
+  max-height:none;
+  margin:0;
+  padding:0;
+  border:0;
+  background:radial-gradient(ellipse at 49% 38%, #172728 0, transparent 57%), #080d11;
+  color:#e4f3ee;
+  color-scheme:dark;
+}
+.voice-panel[open] { display:flex; flex-direction:column; }
+.voice-panel::backdrop { background:#080d11; }
+.voice-panel .voice-top {
+  position:relative;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  padding:clamp(12px,2.6vw,30px) clamp(16px,4vw,56px);
+  border-bottom:1px solid #42635a;
+  background:linear-gradient(110deg,#162725,#0b1215 36%,#17141a);
+}
+.voice-top h2 {
+  margin:0;
+  padding-inline-start:21px;
+  background:linear-gradient(var(--voice),var(--voice)) left center / 3px 74% no-repeat;
+  color:#e4f3ee;
+  font:600 clamp(17px,2.6vw,30px)/1.15 var(--mono);
+  letter-spacing:-.065em;
+}
+.voice-panel button {
+  min-height:44px;
+  padding:8px 15px;
+  border:1px solid #47665f;
+  border-radius:2px;
+  background:#132220;
+  color:#e4f3ee;
+  font:600 12px/1.2 var(--mono);
+}
+.voice-panel button:hover { border-color:var(--voice); background:#1b322c; }
+.voice-panel button:focus-visible { outline:2px solid var(--voice); outline-offset:4px; }
+.voice-panel [hidden] { display:none !important; }
+.voice-body {
+  flex:1;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:clamp(14px,3vh,28px);
+  padding:clamp(18px,4vh,40px) clamp(12px,4vw,40px) clamp(22px,5vh,54px);
+}
+.voice-signal {
+  --corner: #699589;
+  position:relative;
+  width:min(100%,1060px,175vh);
+  border:1px solid #29413e;
+  background:
+    radial-gradient(ellipse at 50% 46%,#27635a47,transparent 56%),
+    radial-gradient(ellipse at 93% 55%,#96474024,transparent 43%),
+    repeating-linear-gradient(90deg,transparent 0 31px,#76cbb011 31px 32px),
+    repeating-linear-gradient(transparent 0 31px,#76cbb011 31px 32px),
+    #0b171a;
+  box-shadow:0 18px 66px #0009,inset 0 0 52px #070d11af;
+}
+.voice-signal::before {
+  position:absolute;
+  inset:-1px;
+  content:"";
+  pointer-events:none;
+  background:
+    linear-gradient(var(--corner),var(--corner)) top left / 26px 2px,
+    linear-gradient(var(--corner),var(--corner)) bottom right / 26px 2px,
+    linear-gradient(var(--corner),var(--corner)) top left / 2px 20px,
+    linear-gradient(var(--corner),var(--corner)) bottom right / 2px 20px;
+  background-repeat:no-repeat;
+}
+.voice-signal canvas { display:block; width:100%; height:auto; aspect-ratio:8 / 3; }
+.voice-channels {
+  position:absolute;
+  inset-inline:3%;
+  bottom:7%;
+  display:flex;
+  justify-content:space-between;
+  color:#9cb2af;
+  font:500 clamp(11px,1.35vw,14px)/1 var(--mono);
+}
+.voice-channels span { display:flex; align-items:center; gap:7px; }
+.voice-channels span::before {
+  content:"";
+  width:6px;
+  height:6px;
+  border:1px solid currentColor;
+  transform:rotate(45deg);
+}
+.voice-panel[data-phase="recording"] .voice-channels span:first-child { color:var(--voice); }
+.voice-panel[data-phase="speaking"] .voice-channels span:last-child { color:var(--reply); }
+.voice-panel[data-phase="recording"] .voice-channels span:first-child::before,
+.voice-panel[data-phase="speaking"] .voice-channels span:last-child::before { background:currentColor; box-shadow:0 0 11px currentColor; }
+.voice-body p { margin:0; text-align:center; max-width:48ch; font:500 clamp(16px,2.4vw,27px)/1.35 var(--mono); letter-spacing:-.04em; }
+.voice-actions { display:flex; flex-wrap:wrap; gap:10px; justify-content:center; }
+#voiceSpeak {
+  display:inline-flex;
+  align-items:center;
+  gap:13px;
+  padding-inline:20px;
+  background:var(--voice);
+  color:#0b2320;
+  border-color:transparent;
+  clip-path:polygon(0 0,calc(100% - 10px) 0,100% 10px,100% 100%,10px 100%,0 calc(100% - 10px));
+}
+#voiceSpeak:hover, #voiceSpeak:focus-visible { background:#e0fff1; }
+#voiceSpeak .dictation-mic::before { background:transparent; }
+#voiceInterrupt { border-color:#875f52; color:#ffc7a9; background:#241c1c; }
+#voiceInterrupt:hover { border-color:var(--reply); }
+.voice-approval { text-align:center; border:1px solid #9b7454; background:#191a19; padding:9px 18px 14px; }
+.voice-approval p { margin:0 0 12px; }
+@media (max-width:560px) {
+  .voice-signal canvas { aspect-ratio:2 / 1; }
+  .voice-top h2 { padding-inline-start:12px; }
+}

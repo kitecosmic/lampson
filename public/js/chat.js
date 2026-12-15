@@ -166,7 +166,7 @@ function attachChat(sid, runId, queued = []) {
   }
   return followRun(run, null);
 }
-async function send(message, suppliedImages, suppliedRow) {
+async function send(message, suppliedImages, suppliedRow, options = {}) {
   const images = suppliedImages || attachments.map(a => ({ media_type: a.media_type, data: a.data, w: a.w, h: a.h }));
   if (!suppliedImages) { attachments = []; paintAttach(); }
   if (log.querySelector('.empty')) { log.innerHTML = ''; log.classList.remove('hero'); }
@@ -174,7 +174,8 @@ async function send(message, suppliedImages, suppliedRow) {
   if (busy && activeRun) return steer(message, images, row, activeRun);
   const oldState = row.querySelector('.input-state'); if (oldState) oldState.remove();
   const run = createRun();
-  return followRun(run, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session, message, agent: $('#agent').value || 'build', permission: $('#perm').value || 'ask', images }) });
+  run.onEvent = options.onEvent;
+  return followRun(run, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ session, message, agent: $('#agent').value || 'build', permission: $('#perm').value || 'ask', images, voice: options.voice === true }) });
 }
 let pending = null;
 function resultHtml(out, bad) { return `<details><summary class="${bad ? 'bad' : ''}">${esc(out.split('\n')[0].slice(0, 140))} <span style="color:var(--ink-3)">(${out.length} chars)</span></summary><pre>${esc(out)}</pre></details>`; }
@@ -209,6 +210,7 @@ function handle(chunk, thinking) {
   else if (k === 'error') { add('denied', '‼ ' + esc(d)); if (/(invalid|unknown|no such|not exist|not found|unsupported).{0,30}model|model.{0,30}(invalid|unknown|does not exist|not found|unsupported)/i.test(String(d))) add('meta', `el proveedor rechazó el nombre del modelo (${esc(cfg.model || '')}) — clic en «${esc(cfg.provider || '')} · ${esc(cfg.model || '')}» arriba: la lista de modelos válidos aparece al elegir el proveedor`); }
   else if (k === 'compact') add('meta', '⧗ compactando contexto (~' + d.before + ' tokens)');
   else if (k === 'done') { if (activeRun) activeRun.done = true; if (d.stopped !== 'user_command') add('meta', `${d.steps} paso${d.steps === 1 ? '' : 's'} · ${d.usage.input + d.usage.output} tokens · ${d.stopped}`); }
+  activeRun?.onEvent?.(k, d);
   log.appendChild(thinking); $('#stage').scrollTop = $('#stage').scrollHeight;
 }
 $('#f').onsubmit = e => { e.preventDefault(); const t = $('#in').value.trim(); if (sessionLoading || (!t && !attachments.length)) return; $('#in').value = ''; send(t || '(imagen adjunta)'); };

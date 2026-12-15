@@ -49,6 +49,7 @@
   .crow { flex:none; margin:0; }
   .crow .keys, .crow .tools { display:none; }
   #send { width:44px; height:40px; font-size:17px; }
+  #voiceOpen { height:40px; }
   #dictate { width:40px; height:40px; }
   .dictation-tape { gap:7px; padding-right:5px; }
   .dictation-tape button { min-height:36px; padding-inline:6px; }

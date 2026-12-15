@@ -1,6 +1,6 @@
 {
   "name": "lampson",
-  "version": "0.5.8",
+  "version": "0.6.0",
   "description": "A coding agent written in Synsema: terminal + web, tools confined to the mounted project, plugins (your own tools, any language), LSP, MCP, sub-agents. Also an SDK: import { Lampson } from \"lampson\" (server or local mode).",
   "license": "MIT",
   "repository": {
@@ -26,6 +26,7 @@
     "sdk/index.js",
     "sdk/index.mjs",
     "sdk/index.d.ts",
+    "sdk/voice.js",
     "lib/",
     "public/",
     "skills/",

@@ -132,6 +132,17 @@ export task configure(b)
 task uint32le(b, i)
     give b[i] + b[i + 1] * 256 + b[i + 2] * 65536 + b[i + 3] * 16777216
 
+task le32(n)
+    give bytes([n % 256, floor(n / 256) % 256, floor(n / 65536) % 256, floor(n / 16777216) % 256])
+
+task pcm_as_wav(encoded)
+    let pcm be bytes(encoded, "base64")
+    let size be length(pcm)
+    when size == 0 or size % 2 != 0 or size + 44 > MAX_AUDIO_BYTES
+        raise("El audio PCM está vacío o supera la duración permitida.")
+    let header be bytes("RIFF") + le32(size + 36) + bytes("57415645666d74201000000001000100803e0000007d00000200100064617461", "hex") + le32(size)
+    give decode(header + pcm, "base64")
+
 task audio_bytes(encoded)
     when type_of(encoded) != "text" or length(encoded) > MAX_ENCODED or encoded == ""
         raise("El audio debe durar hasta " + text(MAX_SECONDS) + " segundos.")
@@ -256,44 +267,50 @@ task job_status(j)
         set result["error"] to j["error"]
     give result
 
-task existing_job(id)
+task existing_job(id, owner)
     let j be job()
     when j == nothing
         raise("La grabación ya no está disponible.")
     when j["id"] != id
         raise("La grabación ya no está disponible.")
+    when owner != nothing and get(j, "owner", "") != owner
+        raise("La grabación ya no está disponible.")
     give j
 
-export task progress(id)
-    give job_status(existing_job(id))
+export task progress(id, owner = "")
+    give job_status(existing_job(id, owner))
 
-task update_job(action, id, b)
+task update_job(action, id, b, owner)
     require time
     require random
     when action == "start"
         let cfg be ready_config(b["mode"])
+        let format be get(b, "format", "wav")
+        when not contains(["wav", "pcm_s16le"], format)
+            raise("Usá WAV o PCM mono de 16 bits a 16 kHz.")
         let old be job()
         when old != nothing
             when contains(["uploading", "working"], old["phase"])
                 when now() < old["expires"]
                     raise("Hay otro dictado en curso en este espacio.")
-        let j be {"id": token(), "mode": cfg["mode"], "phase": "uploading", "parts": [], "size": 0, "expires": now() + 90}
+        let j be {"id": token(), "owner": owner, "mode": cfg["mode"], "format": format, "phase": "uploading", "parts": [], "size": 0, "expires": now() + 90}
         state_set(JOB_KEY, j)
         give job_status(j)
-    let j be existing_job(id)
+    let j be existing_job(id, owner)
     when action == "cancel"
         when contains(["uploading", "working"], j["phase"])
-            state_set(JOB_KEY, {"id": id, "phase": "cancelled"})
+            state_set(JOB_KEY, {"id": id, "owner": get(j, "owner", ""), "phase": "cancelled"})
         give {"id": id, "phase": "cancelled"}
     when action == "complete"
         when j["phase"] == "working"
+            set b["owner"] to get(j, "owner", "")
             state_set(JOB_KEY, b)
         give true
     when j["phase"] != "uploading" or now() >= j["expires"]
         raise("La carga de esta grabación ya terminó.")
     let chunk be b["audio"]
     let size be length(chunk)
-    when size == 0 or size > CHUNK_CHARS or j["size"] + size > MAX_ENCODED or (not b["final"] and size != CHUNK_CHARS)
+    when size == 0 or size % 4 != 0 or size > CHUNK_CHARS or j["size"] + size > MAX_ENCODED or (not b["final"] and (size < 6400 or ends_with(chunk, "=")))
         raise("El fragmento de audio no tiene un tamaño válido.")
     when b["index"] != length(j["parts"])
         raise("El fragmento de audio está fuera de orden.")
@@ -302,6 +319,8 @@ task update_job(action, id, b)
     set j["expires"] to now() + 90
     when b["final"]
         let audio be join(j["parts"], "")
+        when j["format"] == "pcm_s16le"
+            set audio to pcm_as_wav(audio)
         set j["parts"] to []
         set j["phase"] to "working"
         set j["expires"] to now() + 200
@@ -309,13 +328,13 @@ task update_job(action, id, b)
         try
             spawn DictationWorker with job_id = id, audio = audio, mode = j["mode"]
         recover err
-            state_set(JOB_KEY, {"id": id, "phase": "error", "error": "No se pudo iniciar el dictado."})
+            state_set(JOB_KEY, {"id": id, "owner": get(j, "owner", ""), "phase": "error", "error": "No se pudo iniciar el dictado."})
             raise("No se pudo iniciar el dictado.")
     otherwise
         state_set(JOB_KEY, j)
     give job_status(j)
 
-export task change_job(action, id, b)
+export task change_job(action, id, b, owner = "")
     require time
     let key be JOB_KEY + ":lock"
     while state_incr(key, 1) != 1
@@ -324,7 +343,7 @@ export task change_job(action, id, b)
     let result be nothing
     let failure be nothing
     try
-        set result to update_job(action, id, b)
+        set result to update_job(action, id, b, owner)
     recover err
         set failure to err
     state_incr(key, -1)
@@ -343,7 +362,7 @@ export task work(id, audio, mode)
         set result to {"id": id, "phase": "error", "error": text(err)}
     when not cancelled(id)
         try
-            change_job("complete", id, result)
+            change_job("complete", id, result, nothing)
         recover err
             give false
     give true

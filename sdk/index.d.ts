@@ -92,6 +92,27 @@ export interface LampsonEvent {
 
 export interface AgentInfo { id: string; description: string }
 
+export interface VoiceOptions {
+  agent?: string;
+  to?: string;
+  thread?: string;
+  session?: string;
+}
+
+export interface VoiceSession {
+  status(): Promise<{ speech: { ready: boolean; engine: string }; transcription: { ready: boolean; mode: string; max_seconds: number; chunk_bytes: number } }>;
+  transcribe(wav: Uint8Array, options?: { signal?: AbortSignal }): Promise<string>;
+  start(text: string, options?: { signal?: AbortSignal }): Promise<{ ok: boolean; session: string; run: string }>;
+  events(options?: { after?: number; signal?: AbortSignal }): AsyncGenerator<LampsonEvent, void, unknown>;
+  speak(text: string, options?: { language?: string; signal?: AbortSignal }): AsyncGenerator<
+    { kind: 'format'; data: { encoding: 'pcm_s16le'; sample_rate: number; channels: 1 } } |
+    { kind: 'audio'; data: { audio: Uint8Array } } |
+    { kind: 'starting' | 'waiting' | 'done'; data: Record<string, never> },
+    void, unknown>;
+  interrupt(): Promise<{ ok: boolean; active: boolean }>;
+  approve(id: string, decision: boolean): Promise<{ ok: boolean }>;
+}
+
 export class LampsonError extends Error {
   status?: number;
   body?: unknown;
@@ -144,6 +165,7 @@ export class Lampson {
   readonly warnings: string[];
   ask(msg: Message): Promise<Result | Queued>;
   stream(msg: Omit<Message, 'callback'>): AsyncGenerator<LampsonEvent, void, unknown>;
+  voice(options?: VoiceOptions): VoiceSession;
   agents(): Promise<AgentInfo[]>;
   job(id: string): Promise<unknown>;
   close(): Promise<void>;

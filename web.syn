@@ -81,6 +81,7 @@ use "./lib/computer.syn" as computer
 use "./lib/workspaces.syn" as workspaces
 use "./lib/judge.syn" as jdg
 use "./lib/dictation.syn" as dictation
+use "./lib/voice.syn" as voice
 use "./lib/origin.syn" as origin
 use "./lib/runtime.syn" as runtime
 use "./lib/api.syn" as api
@@ -717,6 +718,111 @@ serve on 8080
         recover err
             give fail(404, text(err))
 
+    route "GET /w/:slug/:surface/voice" requires auth
+        private
+        let access be voice.access(params.surface, headers of request)
+        when not access["ok"]
+            give api.refuse(access)
+        let cfg be dictation.status()
+        give {"speech": voice.status(), "transcription": {"ready": cfg["ready"], "mode": cfg["mode"], "max_seconds": cfg["max_seconds"], "chunk_bytes": cfg["chunk_bytes"]}}
+
+    route "POST /w/:slug/:surface/voice/speech" requires auth
+        private
+        expect body {text: text}
+        let access be voice.access(params.surface, headers of request)
+        let started be when access["ok"] then voice.start(json of request) otherwise access
+        stream
+            task emit(frame)
+                send frame as "event"
+            voice.stream_speech(started, emit)
+
+    route "POST /w/:slug/v1/voice/transcriptions" requires auth
+        private
+        expect body {mode: text}
+        let access be voice.access("v1", headers of request)
+        when not access["ok"]
+            give api.refuse(access)
+        try
+            give dictation.change_job("start", "", json of request, access["owner"])
+        recover err
+            give fail(400, text(err))
+
+    route "POST /w/:slug/v1/voice/transcriptions/:id" requires auth
+        private
+        expect body {audio: text, index: number, final: bool}
+        let access be voice.access("v1", headers of request)
+        when not access["ok"]
+            give api.refuse(access)
+        try
+            give dictation.change_job("upload", params.id, json of request, access["owner"])
+        recover err
+            give fail(400, text(err))
+
+    route "GET /w/:slug/v1/voice/transcriptions/:id" requires auth
+        private
+        let access be voice.access("v1", headers of request)
+        when not access["ok"]
+            give api.refuse(access)
+        try
+            give dictation.progress(params.id, access["owner"])
+        recover err
+            give fail(404, text(err))
+
+    route "POST /w/:slug/v1/voice/transcriptions/:id/cancel" requires auth
+        private
+        let access be voice.access("v1", headers of request)
+        when not access["ok"]
+            give api.refuse(access)
+        try
+            give dictation.change_job("cancel", params.id, {}, access["owner"])
+        recover err
+            give fail(404, text(err))
+
+    route "POST /w/:slug/v1/voice/turns" requires auth
+        private
+        expect body {text: text}
+        let access be voice.access("v1", headers of request)
+        when not access["ok"]
+            give api.refuse(access)
+        let started be voice.begin_turn(json of request, access["key"])
+        when not started["ok"]
+            give fail(started["status"], started["error"])
+        state_set("lampson:last_used", now())
+        give respond(json_encode(started), "application/json", 202)
+
+    route "GET /w/:slug/v1/voice/turns/:run/events" requires auth
+        private
+        let access be voice.access("v1", headers of request)
+        let cursor be max(0, floor(number(get(query, "after", "0"))))
+        stream
+            task emit(frame)
+                send frame as "event"
+            voice.stream_turn(params.run, cursor, access, emit)
+
+    route "POST /w/:slug/v1/voice/turns/:run/stop" requires auth
+        private
+        let access be voice.access("v1", headers of request)
+        when not access["ok"]
+            give api.refuse(access)
+        let info be voice.owned_run(params.run, access["key"])
+        when info == nothing
+            give fail(404, "Voice turn not found.")
+        give {"ok": true, "active": info["active"] and webchat.enqueue(info["session"], {"kind": "stop", "run": params.run})}
+
+    route "POST /w/:slug/v1/voice/turns/:run/approve" requires auth
+        private
+        expect body {id: text, decision: bool}
+        let access be voice.access("v1", headers of request)
+        when not access["ok"]
+            give api.refuse(access)
+        let info be voice.owned_run(params.run, access["key"])
+        when info == nothing
+            give fail(404, "Voice turn not found.")
+        let body be json of request
+        when not info["active"] or body["id"] == "" or get(info, "approval", "") != body["id"]
+            give fail(404, "Approval not found for this turn.")
+        give {"ok": approvals.answer(body["id"], body["decision"])}
+
     -- aprobaciones (lib/approvals.syn): las del chat y las de tareas programadas comparten la cola
     route "POST /w/:slug/api/approve" requires auth
         private
@@ -841,6 +947,7 @@ serve on 8080
                 send {"kind": "run_missing", "data": sid} as "event"
             otherwise
                 let deadline be now() + 900
+                let heartbeat be now()
                 let finished be false
                 while not finished and now() < deadline
                     let ev be webchat.event_at(run_id, cursor + 1)
@@ -855,6 +962,9 @@ serve on 8080
                         when not alive
                             set finished to true
                         otherwise
+                            when now() - heartbeat >= 5
+                                send {"kind": "waiting", "data": {}} as "event"
+                                set heartbeat to now()
                             sleep(0.1)
 
     route "POST /w/:slug/api/chat" requires auth

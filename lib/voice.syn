@@ -1,0 +1,121 @@
+-- Speech synthesis for both the web voice interface and authenticated API clients.
+use "./api.syn" as api
+use "./runtime.syn" as runtime
+use "./webchat.syn" as chat
+
+export task access(surface, headers)
+    when surface == "api"
+        give {"ok": true, "owner": ""}
+    when surface != "v1"
+        give {"ok": false, "status": 404, "error": "Route not found.", "retry_after": 0}
+    let authorized be api.authorize(headers)
+    when not authorized["ok"]
+        give authorized
+    when length(api.agents_for(authorized["key"])) == 0
+        give {"ok": false, "status": 403, "error": "This API key has no agents.", "retry_after": 0}
+    give {"ok": true, "owner": api.space_of(authorized["key"]), "key": authorized["key"]}
+
+export task begin_turn(body, key)
+    let parsed be api.parse(body, key)
+    when not parsed["ok"]
+        give parsed
+    let envelope be parsed["sobre"]
+    set envelope["voice"] to true
+    let started be chat.start(envelope, api.mailbox_opts(envelope))
+    when not started["ok"]
+        set started["status"] to 409
+    give started
+
+export task owned_run(run, key)
+    let info be chat.run_info(run)
+    when info == nothing
+        give nothing
+    when not get(info, "voice", false) or runtime.session_space(info["session"]) != api.space_of(key)
+        give nothing
+    give info
+
+export task status()
+    require env("LAMPSON_*")
+    require env("OS")
+    let piper be env("LAMPSON_VOICE_PIPER_MODEL", "")
+    let engine be when piper != "" then "piper" otherwise (when env("OS", "") == "Windows_NT" then "windows" otherwise "off")
+    give {"ready": engine != "off", "engine": engine}
+
+export task start(body)
+    require exec
+    require env("LAMPSON_*")
+    let cfg be status()
+    when not cfg["ready"]
+        give {"ok": false, "error": "Configurá un modelo Piper en LAMPSON_VOICE_PIPER_MODEL."}
+    let value be trim(body["text"])
+    when value == "" or length(value) > 4000
+        give {"ok": false, "error": "El texto para voz debe tener entre 1 y 4000 caracteres."}
+    let language be lower(text(get(body, "language", env("LAMPSON_VOICE_LANGUAGE", "es"))))
+    when not matches(language, "^[a-z]{2}$")
+        give {"ok": false, "error": "El idioma debe ser un código de dos letras."}
+    let p be proc_spawn("node", ["lib/voice/speech.cjs"], {"line_mode": true, "stderr": "separate"})
+    proc_send(p, json_encode({"text": value, "language": language, "piperModel": env("LAMPSON_VOICE_PIPER_MODEL", ""), "piperCli": env("LAMPSON_VOICE_PIPER_CLI", "piper")}))
+    proc_close_stdin(p)
+    give {"ok": true, "process": p}
+
+task next(p)
+    require time
+    let event be proc_recv(p, 1)
+    when event == nothing
+        give {"kind": "waiting", "data": {}}
+    when event["type"] == "exit"
+        give {"kind": "error", "data": {"message": "El sintetizador terminó antes de completar el audio."}}
+    when event["type"] != "stdout"
+        give {"kind": "waiting", "data": {}}
+    give json_decode(event["data"])
+
+task stream_error(message, status)
+    give {"kind": "error", "data": {"message": message, "status": status}}
+
+export task stream_speech(started, emit)
+    require time
+    when not started["ok"]
+        call(emit, {"frame": stream_error(started["error"], get(started, "status", 400))})
+        give nothing
+    let p be started["process"]
+    let active be true
+    let deadline be now() + 120
+    try
+        call(emit, {"frame": {"kind": "starting", "data": {}}})
+        while active and now() < deadline
+            let ev be next(p)
+            call(emit, {"frame": ev})
+            set active to not contains(["done", "error"], ev["kind"])
+        when active
+            call(emit, {"frame": stream_error("La voz tardó demasiado.", 504)})
+    recover err
+        set active to false
+    proc_close(p)
+
+export task stream_turn(run, after, access, emit)
+    require time
+    when not access["ok"]
+        call(emit, {"frame": stream_error(access["error"], access["status"])})
+        give nothing
+    when owned_run(run, access["key"]) == nothing
+        call(emit, {"frame": stream_error("Voice turn not found.", 404)})
+        give nothing
+    call(emit, {"frame": {"kind": "connected", "data": {}}})
+    let cursor be after
+    let deadline be now() + 1800
+    let heartbeat be now()
+    while now() < deadline
+        let ev be chat.event_at(run, cursor + 1)
+        when ev != nothing
+            set cursor to cursor + 1
+            call(emit, {"frame": ev})
+            when ev["kind"] == "done"
+                give nothing
+        otherwise
+            let info be chat.run_info(run)
+            when info == nothing or not info["active"]
+                give nothing
+            when now() - heartbeat >= 5
+                call(emit, {"frame": {"kind": "waiting", "data": {}}})
+                set heartbeat to now()
+            sleep(0.12)
