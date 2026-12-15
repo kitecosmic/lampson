@@ -126,7 +126,14 @@
         <div id="chatCommands" class="chat-commands" role="listbox" aria-label="Comandos del chat" hidden></div>
         <div class="attach" id="attach"></div>
         <textarea id="in" rows="1" aria-controls="chatCommands" aria-expanded="false" placeholder="¿Qué hacemos en este proyecto?  ·  / comandos  ·  Ctrl+V pega una imagen"></textarea>
-        <div class="crow"><span class="tools" id="agentHint2"></span><span class="keys">Enter envía · Shift+Enter salto</span><button id="stop" type="button" title="cortar el turno actual">■ detener</button><button id="send" class="primary" type="submit" title="enviar (Enter)">↑</button></div>
+        <div class="crow"><span class="tools" id="agentHint2"></span><span class="keys">Enter envía · Shift+Enter salto</span><button id="dictate" type="button" aria-label="Grabar audio" title="Grabar audio" aria-controls="dictationTape"><i class="dictation-mic" aria-hidden="true"></i></button><button id="stop" type="button" title="cortar el turno actual">■ detener</button><button id="send" class="primary" type="submit" title="enviar (Enter)">↑</button></div>
+        <div id="dictationTape" class="dictation-tape" hidden>
+          <div class="dictation-signal"><span id="dictationPhase" role="status"></span><canvas id="dictationWave" width="280" height="28" aria-hidden="true"></canvas></div>
+          <span id="dictationTime" aria-hidden="true">0:00</span>
+          <button id="dictationFinish" type="button"><i aria-hidden="true"></i>Transcribir</button>
+          <button id="dictateCancel" type="button">Descartar</button>
+        </div>
+        <div id="dictationStatus" class="hint" role="status" hidden></div>
       </div>
     </form>
     <div class="hint" id="agentHint"></div>
@@ -157,6 +164,7 @@
 <script src="/js/update.js"></script>
 <script src="/js/sessions.js"></script>
 <script src="/js/chat.js"></script>
+<script src="/js/dictation.js"></script>
 <script src="/js/commands.js"></script>
 <script src="/js/events.js"></script>
 <script src="/js/mobile.js"></script>

@@ -104,7 +104,7 @@ export task set_default(name, model)
 -- judge = off | jev | laya: el juez de decisión de Lampson (lib/judge.syn), una credencial propia que usa computer
 -- use y puede usar cualquier otra parte; judge_model = con laya, la carpeta del checkpoint; con jev, un id para
 -- pinear (opcional). computer_judge / computer_judge_model: los nombres del primer día (2026-09-28), solo se leen.
-export let KEYS be ["tz", "public_url", "webhook_url", "webhook_secret", "idle_hours", "compact_at", "context_window", "computer_use", "computer_max_tabs", "computer_grant_profile", "judge", "judge_model", "computer_judge", "computer_judge_model"]
+export let KEYS be ["tz", "public_url", "webhook_url", "webhook_secret", "idle_hours", "compact_at", "context_window", "computer_use", "computer_max_tabs", "computer_grant_profile", "judge", "judge_model", "computer_judge", "computer_judge_model", "dictation_mode", "dictation_openai_model", "dictation_local_model", "dictation_parakeet_model"]
 
 -- el archivo REAL, ignorando LAMPSON_NO_CONFIG: escribir con el doc en blanco de los tests pisaría provider/keys
 -- (pasó el 2026-08-29 probando la rueda con un web de test)

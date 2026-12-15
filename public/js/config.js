@@ -13,11 +13,137 @@ const CFG_SECTIONS = [
   { id: 'approvals', name: 'Aprobaciones a distancia', meta: 'URL pública · webhook' },
   { id: 'computer', name: 'Computer use', meta: 'escritorio y navegador · driver aparte' },
   { id: 'judge', name: 'Juez de decisión', meta: 'Jev · Laya · decisiones rápidas con probabilidades' },
+  { id: 'dictation', name: 'Dictado', meta: 'micrófono · OpenAI, Whisper y Parakeet' },
   { id: 'provider', name: 'Proveedor', meta: 'modelo · API key' },
   { id: 'power', name: 'Apagar o reiniciar', meta: 'Lampson entero · hub y workspaces' }
 ];
 function cfgField(v, key, label, placeholder, ds, type) {
   return `<label class="col">${label}<input name="${key}" type="${type || 'text'}" spellcheck="false" autocomplete="off" placeholder="${esc(placeholder)}" value="${esc(v[key] || '')}" ${v[key + '_from_env'] ? 'disabled title="fijado en .env (LAMPSON_' + key.toUpperCase() + '): editalo ahí"' : ''}><span class="ds">${ds}</span></label>`;
+}
+function dictationInstallHtml(cli, envName) {
+  return `<p><a href="https://github.com/ggml-org/whisper.cpp/releases" target="_blank" rel="noopener noreferrer">Descargar whisper.cpp</a>.</p>
+    <p data-dictation-host="windows" hidden>Extraé el paquete para Windows de tu arquitectura y conservá las DLL junto a <code>${cli}.exe</code>.</p>
+    <p data-dictation-host="macos" hidden>En el Mac donde corre Lampson, instalá <code>brew install whisper.cpp</code>.</p>
+    <p data-dictation-host="linux" hidden>En el servidor Linux, usá el paquete para Ubuntu de tu arquitectura, <code>brew install whisper.cpp</code> o <a href="https://github.com/ggml-org/whisper.cpp#quick-start" target="_blank" rel="noopener noreferrer">compilá desde el código fuente</a>.</p>
+    <p data-dictation-host="other">Elegí el paquete del sistema donde corre Lampson.</p>
+    <p>Agregá <code>${cli}</code> al PATH del servidor o indicá su ruta en <code>.env</code> con <code>${envName}</code>.</p>`;
+}
+function dictationHtml(v) {
+  const mode = ['openai', 'whisper', 'parakeet'].includes(v.dictation_mode) ? v.dictation_mode : 'off';
+  const choice = (value, label) => `<option value="${value}" ${mode === value ? 'selected' : ''}>${label}</option>`;
+  return `<div class="dhead"><span class="nm serif">Dictado</span></div><div class="dform">
+    <p class="lead">Grabá un mensaje e insertá la transcripción en el borrador del chat.</p>
+    <label class="col">Transcripción<select name="dictation_mode" ${v.dictation_mode_from_env ? 'disabled title="Fijado en .env"' : ''}>
+      ${choice('off', 'Desactivada')}${choice('openai', 'OpenAI · API')}${choice('whisper', 'Whisper local')}${choice('parakeet', 'NVIDIA Parakeet TDT v3 Q4 · local')}
+    </select></label>
+    <div data-dictation-openai ${mode !== 'openai' ? 'hidden' : ''}>
+      <label class="col">API key de dictado<input name="dictation_key" type="password" autocomplete="off" spellcheck="false" placeholder="Ingresá una API key">
+        <span class="ds">Lampson elige el modelo de transcripción. El audio se envía a la API.</span>
+      </label>
+      <p class="ds" data-dictation-auto>Modelo activo <code data-dictation-current></code></p>
+      <div data-dictation-models hidden><label class="col">Modelo de transcripción<select name="dictation_openai_model"></select></label></div>
+    </div>
+    <div data-dictation-whisper ${mode !== 'whisper' ? 'hidden' : ''}>
+      ${cfgField(v, 'dictation_local_model', 'Archivo del modelo Whisper', '/ruta/modelos/ggml-small-q5_1.bin', 'Una vez descargado, pegá la ruta del archivo .bin en la máquina que ejecuta Lampson.')}
+      <details class="ds" data-whisper-downloads ${v.dictation_local_model ? '' : 'open'}>
+        <summary>Descargas y tamaños de Whisper</summary>
+        ${dictationInstallHtml('whisper-cli', 'LAMPSON_WHISPER_CLI')}
+        <ul>
+          <li><a href="https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-tiny-q5_1.bin" target="_blank" rel="noopener noreferrer">Tiny Q5 · 32 MB</a> — para probar rápido.</li>
+          <li><a href="https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-small-q5_1.bin" target="_blank" rel="noopener noreferrer">Small Q5 · 190 MB</a> — punto de partida para dictar en español.</li>
+          <li><a href="https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-large-v3-turbo-q5_0.bin" target="_blank" rel="noopener noreferrer">Large v3 Turbo Q5 · 574 MB</a> — versión optimizada para transcribir más rápido.</li>
+          <li><a href="https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-large-v3.bin" target="_blank" rel="noopener noreferrer">Large v3 · 3,1 GB</a> — modelo completo.</li>
+        </ul>
+        <p>Los tamaños son de descarga. Q5 reduce el espacio en disco y el uso de memoria. Para español elegí una variante multilingüe, sin <code>.en</code> en el nombre.</p>
+      </details>
+    </div>
+    <div data-dictation-parakeet ${mode !== 'parakeet' ? 'hidden' : ''}>
+      ${cfgField(v, 'dictation_parakeet_model', 'Archivo del modelo Parakeet', '/ruta/modelos/ggml-parakeet-tdt-0.6b-v3-q4_0.bin', 'Pegá la ruta del archivo .bin en la máquina que ejecuta Lampson.')}
+      <details class="ds" data-parakeet-downloads ${v.dictation_parakeet_model ? '' : 'open'}>
+        <summary>Descargas de Parakeet</summary>
+        <p><a href="https://huggingface.co/ggml-org/parakeet-GGUF/blob/main/ggml-parakeet-tdt-0.6b-v3-q4_0.bin" target="_blank" rel="noopener noreferrer">Parakeet TDT v3 Q4 · 356 MB</a>. Modelo multilingüe con español.</p>
+        ${dictationInstallHtml('parakeet-cli', 'LAMPSON_PARAKEET_CLI')}
+      </details>
+    </div>
+    <div class="pfoot"><button class="primary" data-save-dictation>Guardar</button><span class="derr" role="status"></span></div>
+  </div>`;
+}
+function bindDictationSettings(box, v, err) {
+  const save = box.querySelector('[data-save-dictation]');
+  const mode = box.querySelector('[name="dictation_mode"]');
+  const key = box.querySelector('[name="dictation_key"]');
+  const cloud = box.querySelector('[name="dictation_openai_model"]');
+  const choices = box.querySelector('[data-dictation-models]');
+  const automatic = box.querySelector('[data-dictation-auto]');
+  const local = box.querySelector('[name="dictation_local_model"]');
+  const parakeet = box.querySelector('[name="dictation_parakeet_model"]');
+  let current = {};
+  let discovery = null;
+  function paintModels(models) {
+    choices.hidden = models.length < 2 || current.openai_model_from_env;
+    automatic.hidden = !choices.hidden || !current.openai_model;
+    cloud.replaceChildren(...models.map(id => new Option(id, id)));
+    if (models.includes(current.openai_model)) cloud.value = current.openai_model;
+  }
+  function paintMode() {
+    box.querySelector('[data-dictation-openai]').hidden = mode.value !== 'openai';
+    box.querySelector('[data-dictation-whisper]').hidden = mode.value !== 'whisper';
+    box.querySelector('[data-dictation-parakeet]').hidden = mode.value !== 'parakeet';
+  }
+  mode.onchange = () => {
+    paintMode();
+    if (mode.value !== 'openai' || !current.has_key || current.openai_model_from_env || discovery) return;
+    const requestedFor = current;
+    discovery = api(BASE + '/api/dictation/models').then(r => {
+      if (r.ok && current === requestedFor) paintModels(r.data.models || []);
+    }).catch(() => {});
+  };
+  function paint(status) {
+    current = status;
+    mode.value = status.mode;
+    box.querySelector('[data-dictation-current]').textContent = status.openai_model || '';
+    local.value = status.local_model || '';
+    parakeet.value = status.parakeet_model || '';
+    const modelDir = status.host_os === 'windows' ? 'C:/modelos/' : '/ruta/modelos/';
+    local.placeholder = modelDir + 'ggml-small-q5_1.bin';
+    parakeet.placeholder = modelDir + 'ggml-parakeet-tdt-0.6b-v3-q4_0.bin';
+    const host = ['windows', 'macos', 'linux'].includes(status.host_os) ? status.host_os : 'other';
+    box.querySelectorAll('[data-dictation-host]').forEach(p => { p.hidden = p.dataset.dictationHost !== host; });
+    key.disabled = status.key_from_env;
+    key.placeholder = status.has_key ? 'API key guardada' : 'Ingresá una API key';
+    Object.assign(v, { dictation_mode: status.mode, dictation_openai_model: status.openai_model, dictation_local_model: status.local_model, dictation_parakeet_model: status.parakeet_model });
+    paintModels(status.models || []);
+    if (Array.isArray(status.models)) paintMode(); else mode.onchange();
+  }
+  save.disabled = true;
+  api(BASE + '/api/dictation?setup=1').then(r => {
+    if (r.ok) paint(r.data);
+    else err('No se pudo leer la configuración de dictado.');
+  }).catch(() => err('No se pudo leer la configuración de dictado.')).finally(() => { save.disabled = false; });
+  save.onclick = async () => {
+    const body = {};
+    if (!mode.disabled) body.mode = mode.value;
+    if (mode.value === 'openai') {
+      if (!key.disabled && key.value.trim()) body.key = key.value.trim();
+      if (!body.key && !choices.hidden && cloud.value !== current.openai_model) body.openai_model = cloud.value;
+    }
+    if (mode.value === 'whisper' && !local.disabled) body.local_model = local.value.trim();
+    if (mode.value === 'parakeet' && !parakeet.disabled) body.parakeet_model = parakeet.value.trim();
+    save.disabled = true;
+    err('guardando…');
+    try {
+      const r = await api(BASE + '/api/dictation', body);
+      if (!r.ok) return err(r.data.error || 'No se pudo guardar el dictado.');
+      key.value = '';
+      discovery = null;
+      paint(r.data.status);
+      err('✓ guardado');
+    } catch (error) {
+      err(error.message);
+    } finally {
+      save.disabled = false;
+    }
+  };
 }
 // juez de decisión (lib/judge.syn): un modelo System One que contesta con probabilidades — una credencial de
 // Lampson, no de computer use (hoy lo usa la acción `act`). Jev (TypeSafe, nube, key) o Laya (local, carpeta).
@@ -101,6 +227,7 @@ async function openCfg(section, onboarding) {
           <div class="trow"><button class="hbtn pwr" data-reboot>⟳ reiniciar Lampson</button><span class="ds">para todo y lo vuelve a arrancar con el código que hay en disco (por ejemplo, después de actualizar). Se cortan las terminales, los procesos que lanzó el agente y los turnos en curso; las sesiones quedan guardadas. La página vuelve sola en unos segundos.</span></div>
           <div class="trow"><button class="hbtn pwr danger" data-shutdown>■ apagar Lampson</button><span class="ds">para el hub y todos los workspaces: esta página deja de responder. Para volver: <code>lampson --hub start</code> en una terminal (o <code>lampson</code> dentro de un proyecto). Si lo instalaste con <code>lampson --install</code>, arranca solo al iniciar sesión; para que no lo haga más, <code>lampson --uninstall</code>. <span data-remote-note hidden>Solo desde la PC donde corre: desde acá no podrías volver a encenderlo.</span></span></div>
           <span class="derr"></span></div>`;
+        if (s.id === 'dictation') return dictationHtml(v);
         // proveedor / modelo / key
         setupSel = cfg.provider || (cfg.providers || [])[0]?.name || '';
         const rows = (cfg.providers || []).map(p => `<div class="pr ${p.name === setupSel ? 'on' : ''}" data-name="${esc(p.name)}"><b>${esc(p.name)}</b><span class="dm">${esc(p.model)}</span><span class="k ${p.has_key ? '' : 'no'}">${p.name === 'ollama' ? 'sin key' : (p.has_key ? '● key guardada' : '○ sin key')}</span></div>`).join('');
@@ -184,6 +311,7 @@ async function openCfg(section, onboarding) {
             } catch (e) { err(e.message); } finally { saveC.disabled = false; }
           };
         }
+        if (box.querySelector('[data-save-dictation]')) bindDictationSettings(box, v, err);
         const saveJ = box.querySelector('[data-save-judge]');
         if (saveJ) {
           const js = box.querySelector('[name="judge"]');

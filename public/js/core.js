@@ -15,6 +15,7 @@ function scopeSessionStorage(project) {
   session = query.has('session') ? (query.get('session') || '') : (localStorage.getItem(SESSION_KEY) || '');
 }
 function selectSession(id, navigation = 'replace') {
+  if (id !== session) window.cancelDictation?.();
   session = id;
   if (id) localStorage.setItem(SESSION_KEY, id); else localStorage.removeItem(SESSION_KEY);
   if (navigation === 'none') return;

@@ -15,6 +15,7 @@ run_step processes synsema run proc_test.syn
 run_step terminal-editor synsema run tty_test.syn
 run_step web-terminals synsema run term_test.syn
 run_step computer-readonly synsema run computer_test.syn
+run_step dictation node tests/dictation_test.mjs
 export LAMPSON_MCP_CONFIG=.lampson/tmp/mcp_test.json
 run_step mcp synsema run mcp_test.syn
 unset LAMPSON_MCP_CONFIG
@@ -38,5 +39,8 @@ run_step continuation node tests/subagent_limits_test.mjs
 unset LAMPSON_TEST_GENERAL_CONTINUATION
 run_step sdk-js node tests/sdk_test.mjs
 run_step sdk-python python tests/sdk_test.py
-if [ -n "${PLAYWRIGHT_MODULE_PATH:-}" ]; then run_step settings-browser node tests/settings_commands_test.mjs; fi
+if [ -n "${PLAYWRIGHT_MODULE_PATH:-}" ]; then
+  run_step settings-browser node tests/settings_commands_test.mjs
+  run_step dictation-browser node tests/dictation_browser_test.mjs
+fi
 exit "$code"

@@ -80,6 +80,7 @@ use "./lib/term.syn" as term
 use "./lib/computer.syn" as computer
 use "./lib/workspaces.syn" as workspaces
 use "./lib/judge.syn" as jdg
+use "./lib/dictation.syn" as dictation
 use "./lib/origin.syn" as origin
 use "./lib/runtime.syn" as runtime
 use "./lib/api.syn" as api
@@ -92,6 +93,9 @@ use "./lib/channels.syn" as channels
 use "./lib/mcp_server.syn" as mcp_server
 
 let APPROVAL_TIMEOUT be 180
+
+task lampson_dictation_worker(id, audio, mode)
+    give dictation.work(id, audio, mode)
 
 -- Quién puede usar la API (chat con tools, terminal, matar procesos). `auth with` corre ANTES del upgrade
 -- WebSocket, así que cubre /api/term. Reglas en lib/origin.syn:
@@ -658,6 +662,60 @@ serve on 8080
             give {"ok": true, "status": jdg.status(), "restarting": restarting}
         recover err
             give fail(400, text(err))
+
+    route "GET /w/:slug/api/dictation" requires auth
+        private
+        give dictation.status(contains(query, "setup"))
+
+    route "GET /w/:slug/api/dictation/models" requires auth
+        private
+        give {"models": dictation.models()}
+
+    route "POST /w/:slug/api/dictation" requires auth
+        private
+        try
+            give {"ok": true, "status": dictation.configure(json of request)}
+        recover err
+            give fail(400, text(err))
+
+    route "POST /w/:slug/api/dictation/transcribe" requires auth
+        private
+        expect body {audio: text, mode: text}
+        let b be json of request
+        try
+            give {"ok": true, "text": dictation.transcribe(b["audio"], b["mode"])}
+        recover err
+            give fail(400, text(err))
+
+    route "POST /w/:slug/api/dictation/jobs" requires auth
+        private
+        expect body {mode: text}
+        try
+            give dictation.change_job("start", "", json of request)
+        recover err
+            give fail(400, text(err))
+
+    route "POST /w/:slug/api/dictation/jobs/:id" requires auth
+        private
+        expect body {audio: text, index: number, final: bool}
+        try
+            give dictation.change_job("upload", params.id, json of request)
+        recover err
+            give fail(400, text(err))
+
+    route "GET /w/:slug/api/dictation/jobs/:id" requires auth
+        private
+        try
+            give dictation.progress(params.id)
+        recover err
+            give fail(404, text(err))
+
+    route "POST /w/:slug/api/dictation/jobs/:id/cancel" requires auth
+        private
+        try
+            give dictation.change_job("cancel", params.id, {})
+        recover err
+            give fail(404, text(err))
 
     -- aprobaciones (lib/approvals.syn): las del chat y las de tareas programadas comparten la cola
     route "POST /w/:slug/api/approve" requires auth

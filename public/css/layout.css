@@ -127,6 +127,32 @@ textarea:focus { outline:none; }
 .crow .tools { color:var(--ink-3); font:400 11px/1 var(--mono); letter-spacing:.03em; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .crow .keys { color:var(--ink-3); font:400 10.5px/1 var(--mono); letter-spacing:.03em; }
 #send { width:34px; height:30px; padding:0; font-size:15px; display:inline-flex; align-items:center; justify-content:center; }
+#dictate { width:34px; height:30px; padding:0; display:grid; place-items:center; color:var(--ink-2); }
+#dictate[hidden], .dictation-tape[hidden], .dictation-tape button[hidden] { display:none; }
+#dictate:hover { color:var(--rubric); }
+.dictation-mic { position:relative; display:block; width:13px; height:10px; border:1.5px solid currentColor; border-top:0; border-radius:0 0 8px 8px; margin-top:4px; }
+.dictation-mic::before { position:absolute; content:""; width:5px; height:10px; border:1.5px solid currentColor; border-radius:5px; top:-5px; left:50%; transform:translateX(-50%); background:var(--surface); }
+.dictation-mic::after { position:absolute; content:""; width:1.5px; height:3px; top:100%; left:50%; transform:translateX(-50%); background:currentColor; }
+.dictation-tape { display:grid; grid-template-columns:minmax(80px,1fr) auto auto auto; align-items:center; gap:10px; flex-basis:100%; margin-top:8px; padding:7px 8px 7px 11px; border:1px solid var(--rule-2); border-radius:var(--r); background:var(--paper); }
+.dictation-tape[data-phase="recording"] { border-left:3px solid var(--rubric); padding-left:9px; }
+.dictation-signal { min-width:0; display:grid; grid-template-columns:auto minmax(12px,1fr); align-items:center; gap:10px; }
+#dictationPhase { color:var(--ink-2); font-size:12px; }
+#dictationWave { display:block; width:100%; max-width:280px; height:25px; }
+#dictationTime { color:var(--ink-2); font:500 12px/1 var(--mono); font-variant-numeric:tabular-nums; }
+.dictation-tape[data-phase="recording"] #dictationTime { color:var(--rubric); }
+.dictation-tape button { min-height:30px; padding:3px 9px; white-space:nowrap; }
+#dictationFinish { display:inline-flex; align-items:center; gap:6px; color:var(--rubric); border-color:var(--rubric); }
+#dictationFinish i { width:7px; height:7px; border-radius:1px; background:currentColor; }
+#dictateCancel { color:var(--ink-2); }
+.dictation-tape:not([data-phase="recording"]) .dictation-signal::after { content:""; height:2px; max-width:130px; background:var(--rule-2); border-radius:2px; }
+.dictation-tape:not([data-phase="recording"]) #dictationWave { display:none; }
+.dictation-tape[data-phase="uploading"] .dictation-signal::after,
+.dictation-tape[data-phase="transcribing"] .dictation-signal::after { background:linear-gradient(90deg, var(--rule-2) 20%, var(--ink-3) 50%, var(--rule-2) 80%) 0 0 / 200% 100%; animation:dictation-progress 1.5s linear infinite; }
+@keyframes dictation-progress { to { background-position:-200% 0; } }
+@media (prefers-reduced-motion:reduce) {
+  .dictation-tape .dictation-signal::after { animation:none !important; }
+}
+#dictationStatus:not([hidden]) { display:block; flex-basis:100%; margin-top:6px; color:var(--ink-3); font-size:11px; }
 #stop { color:var(--rubric); border-color:var(--rubric); display:none; height:30px; }
 form.busy #stop { display:inline-flex; align-items:center; gap:6px; }
 .input-state { display:block; margin-top:6px; color:var(--ink-3); font-size:12px; }

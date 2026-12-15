@@ -1,0 +1,363 @@
+-- La aplicación convierte audio en un borrador. El agente solo recibe el texto que el usuario envía.
+use "./settings.syn" as settings
+use "./provider.syn" as provider
+
+let MAX_SECONDS be 60
+let MAX_AUDIO_BYTES be 44 + MAX_SECONDS * 32000
+let MAX_ENCODED be 4 * floor((MAX_AUDIO_BYTES + 2) / 3)
+let CHUNK_CHARS be 640000
+let JOB_KEY be "dictation:job"
+let MODES be ["off", "openai", "whisper", "parakeet"]
+let DEFAULT_MODEL be "gpt-transcribe"
+let OPENAI_MODELS be [DEFAULT_MODEL, "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "gpt-4o-mini-transcribe-2025-12-15", "whisper-1", "gpt-4o-transcribe-diarize"]
+let KEY_NAME be "dictation_openai"
+
+task openai_key()
+    let key be env("LAMPSON_DICTATION_OPENAI_KEY", "")
+    give when key != "" then key otherwise settings.raw_key(KEY_NAME)
+
+task cloud_endpoint()
+    give env("LAMPSON_DICTATION_OPENAI_URL", "https://api.openai.com/v1/audio/transcriptions")
+
+task host_os()
+    require env("OS")
+    require exec
+    when env("OS", "") == "Windows_NT"
+        give "windows"
+    try
+        let name be lower(trim(run("uname", ["-s"], 2)["stdout"]))
+        when name == "darwin"
+            give "macos"
+        when name == "linux"
+            give "linux"
+    recover err
+        give "other"
+    give "other"
+
+task available_models(key, current)
+    require env("LAMPSON_*")
+    require net
+    require net("0.0.0.0/0")
+    require net("::/0")
+    require time
+    let endpoint be cloud_endpoint()
+    let suffix be "/audio/transcriptions"
+    when key == "" or not ends_with(endpoint, suffix)
+        give []
+    let base be slice(endpoint, 0, length(endpoint) - length(suffix))
+    try
+        let listed be provider.list_models({"wire": "openai", "base_url": base, "key": as_secret(key)}, 6)
+        let models be OPENAI_MODELS
+        when not contains(models, current)
+            set models to append(models, current)
+        give where(models, (m) => contains(listed["models"], m))
+    recover err
+        give []
+
+export task models()
+    let cfg be status()
+    give available_models(openai_key(), cfg["openai_model"])
+
+export task status(include_host = false)
+    let v be settings.values()
+    let mode be v["dictation_mode"]
+    let cloud_model be when v["dictation_openai_model"] == "" then DEFAULT_MODEL otherwise v["dictation_openai_model"]
+    let has_key be openai_key() != ""
+    let out be {
+        "mode": when contains(MODES, mode) then mode otherwise "off",
+        "openai_model": cloud_model,
+        "local_model": v["dictation_local_model"],
+        "parakeet_model": v["dictation_parakeet_model"],
+        "has_key": has_key,
+        "mode_from_env": contains(v, "dictation_mode_from_env"),
+        "openai_model_from_env": contains(v, "dictation_openai_model_from_env"),
+        "local_model_from_env": contains(v, "dictation_local_model_from_env"),
+        "parakeet_model_from_env": contains(v, "dictation_parakeet_model_from_env"),
+        "key_from_env": env("LAMPSON_DICTATION_OPENAI_KEY", "") != "",
+        "max_seconds": MAX_SECONDS,
+        "chunk_bytes": CHUNK_CHARS / 4 * 3,
+        "ready": (mode == "openai" and has_key) or (mode == "whisper" and v["dictation_local_model"] != "") or (mode == "parakeet" and v["dictation_parakeet_model"] != "")
+    }
+    when include_host
+        set out["host_os"] to host_os()
+    give out
+
+task local_model_path(b, cur, name)
+    let path be when contains(b, name) and not cur[name + "_from_env"] then trim(text(b[name])) otherwise cur[name]
+    when length(path) > 1024 or contains(path, "\n") or contains(path, "\r")
+        raise("Ruta del modelo local inválida.")
+    give path
+
+export task configure(b)
+    let cur be status()
+    let mode be when contains(b, "mode") and not cur["mode_from_env"] then trim(text(b["mode"])) otherwise cur["mode"]
+    when not contains(MODES, mode)
+        raise("Modo de dictado inválido.")
+    let cloud be when contains(b, "openai_model") and not cur["openai_model_from_env"] then trim(text(b["openai_model"])) otherwise cur["openai_model"]
+    when cloud != "" and not matches(cloud, "^[a-zA-Z0-9_.:/-]{1,120}$")
+        raise("Identificador de modelo inválido.")
+    let local be local_model_path(b, cur, "local_model")
+    let parakeet be local_model_path(b, cur, "parakeet_model")
+    let key be when contains(b, "key") and not cur["key_from_env"] then trim(text(b["key"])) otherwise ""
+    when length(key) > 512 or contains(key, "\n") or contains(key, "\r")
+        raise("API key inválida.")
+    when mode == "openai" and key == "" and not cur["has_key"]
+        raise("Agregá una API key para el dictado remoto.")
+    when mode == "whisper" and local == ""
+        raise("Indicá la ruta del modelo Whisper local.")
+    when mode == "parakeet" and parakeet == ""
+        raise("Indicá la ruta del modelo Parakeet local.")
+    let models be []
+    when mode == "openai" and not cur["openai_model_from_env"]
+        let credential be when key != "" then key otherwise openai_key()
+        set models to available_models(credential, cloud)
+        when length(models) > 0 and not contains(models, cloud)
+            set cloud to models[0]
+    let doc be settings.load()
+    when contains(b, "mode") and not cur["mode_from_env"]
+        set doc["dictation_mode"] to mode
+    when (contains(b, "openai_model") or cloud != cur["openai_model"]) and not cur["openai_model_from_env"]
+        set doc["dictation_openai_model"] to cloud
+    when contains(b, "local_model") and not cur["local_model_from_env"]
+        set doc["dictation_local_model"] to local
+    when contains(b, "parakeet_model") and not cur["parakeet_model_from_env"]
+        set doc["dictation_parakeet_model"] to parakeet
+    when key != ""
+        set doc["keys"][KEY_NAME] to key
+    settings.save(doc)
+    let result be status(true)
+    set result["models"] to models
+    give result
+
+task uint32le(b, i)
+    give b[i] + b[i + 1] * 256 + b[i + 2] * 65536 + b[i + 3] * 16777216
+
+task audio_bytes(encoded)
+    when type_of(encoded) != "text" or length(encoded) > MAX_ENCODED or encoded == ""
+        raise("El audio debe durar hasta " + text(MAX_SECONDS) + " segundos.")
+    let wav be nothing
+    try
+        set wav to bytes(encoded, "base64")
+    recover err
+        raise("La grabación no tiene un formato válido.")
+    let size be length(wav)
+    when size <= 44 or size > MAX_AUDIO_BYTES or (size - 44) % 2 != 0
+        raise("La grabación está vacía o excede " + text(MAX_SECONDS) + " segundos.")
+    -- WAV canónico del composer: PCM de 16 bits, mono, 16 kHz y sin bloques adicionales.
+    when decode(slice(wav, 0, 4), "hex") != "52494646" or decode(slice(wav, 8, 40), "hex") != "57415645666d74201000000001000100803e0000007d00000200100064617461" or uint32le(wav, 4) != size - 8 or uint32le(wav, 40) != size - 44
+        raise("La grabación no tiene un formato válido.")
+    give wav
+
+task cloud_transcribe(wav, model)
+    require random
+    require net
+    require net("0.0.0.0/0")
+    require net("::/0")
+    require env("LAMPSON_*")
+    let boundary be "lampson-" + token()
+    let key be as_secret(openai_key())
+    let headers be {"Authorization": bearer(key), "Content-Type": "multipart/form-data; boundary=" + boundary}
+    let file_header be "--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dictation.wav\"\r\nContent-Type: audio/wav\r\n\r\n"
+    let model_part be "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n" + model
+    let chunking be when model == "gpt-4o-transcribe-diarize" then "\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"chunking_strategy\"\r\n\r\nauto" otherwise ""
+    let payload be bytes(file_header) + wav + bytes(model_part + chunking + "\r\n--" + boundary + "--\r\n")
+    let r be http_post(cloud_endpoint(), payload, headers, 120)
+    when contains(r, "error")
+        raise("No se pudo conectar con el servicio de transcripción.")
+    when status of r != 200
+        raise("El servicio de transcripción devolvió HTTP " + text(status of r) + ". Revisá la API key y el modelo.")
+    let data be nothing
+    try
+        set data to json_decode(body of r)
+    recover err
+        raise("El servicio de transcripción devolvió una respuesta inválida.")
+    when not contains(data, "text") or type_of(data["text"]) != "text"
+        raise("El servicio de transcripción devolvió una respuesta inválida.")
+    give trim(data["text"])
+
+task local_transcribe(wav, model, mode, job_id)
+    require exec
+    require random
+    require time
+    require env("LAMPSON_*")
+    require file(".lampson/tmp/**")
+    let prefix be ".lampson/tmp/dictation-" + token()
+    let audio be prefix + ".wav"
+    let output be prefix + ".txt"
+    let transcript be nothing
+    let p be nothing
+    let timed_out be false
+    let engine be when mode == "parakeet" then "Parakeet" otherwise "Whisper"
+    try
+        write_file(audio, wav)
+        let exe be when mode == "parakeet" then env("LAMPSON_PARAKEET_CLI", "parakeet-cli") otherwise env("LAMPSON_WHISPER_CLI", "whisper-cli")
+        let input be when mode == "parakeet" then [audio] otherwise ["-f", audio, "-l", "auto", "-nt"]
+        set p to proc_spawn(exe, ["-m", model, "-np", "-otxt", "-of", prefix] + input, {"on_full": "drop_oldest"})
+        proc_close_stdin(p)
+        let exit_code be nothing
+        let deadline be now() + 180
+        while exit_code == nothing and now() < deadline and not cancelled(job_id)
+            let ev be proc_recv(p, 0.5)
+            when ev != nothing
+                when ev["type"] == "exit"
+                    set exit_code to ev["data"]["exit_code"]
+        set timed_out to exit_code == nothing and now() >= deadline
+        when exit_code == 0 and file_exists(output)
+            set transcript to trim(read_file(output))
+    recover err
+        set transcript to nothing
+    when p != nothing
+        proc_close(p)
+    when file_exists(audio)
+        delete_file(audio)
+    when file_exists(output)
+        delete_file(output)
+    when timed_out
+        raise(engine + " tardó demasiado. Probá con una grabación más corta o un modelo más liviano.")
+    when transcript == nothing
+        raise("No se pudo transcribir con " + engine + " local. Revisá el ejecutable y la ruta del modelo.")
+    give transcript
+
+task ready_config(expected_mode)
+    let cfg be status()
+    when not cfg["ready"]
+        raise("Configurá el proveedor en Ajustes → Dictado.")
+    when cfg["mode"] != expected_mode
+        raise("Cambió el proveedor de dictado. Volvé a grabar con la configuración actual.")
+    give cfg
+
+export task transcribe(encoded, expected_mode, job_id = "")
+    let cfg be ready_config(expected_mode)
+    let wav be audio_bytes(encoded)
+    when cfg["mode"] == "whisper"
+        give local_transcribe(wav, cfg["local_model"], "whisper", job_id)
+    when cfg["mode"] == "parakeet"
+        give local_transcribe(wav, cfg["parakeet_model"], "parakeet", job_id)
+    give cloud_transcribe(wav, cfg["openai_model"])
+
+-- El gateway puede cerrar una petición antes de que termine Whisper. El worker
+-- conserva la ejecución mientras la UI consulta el resultado por separado.
+task job()
+    give state_get(JOB_KEY, nothing)
+
+task cancelled(id)
+    when id == ""
+        give false
+    let j be job()
+    when j == nothing
+        give true
+    give j["id"] != id or j["phase"] == "cancelled"
+
+task job_status(j)
+    let result be {"id": j["id"], "phase": j["phase"]}
+    when j["phase"] == "done"
+        set result["text"] to j["text"]
+    when j["phase"] == "error"
+        set result["error"] to j["error"]
+    give result
+
+task existing_job(id)
+    let j be job()
+    when j == nothing
+        raise("La grabación ya no está disponible.")
+    when j["id"] != id
+        raise("La grabación ya no está disponible.")
+    give j
+
+export task progress(id)
+    give job_status(existing_job(id))
+
+task update_job(action, id, b)
+    require time
+    require random
+    when action == "start"
+        let cfg be ready_config(b["mode"])
+        let old be job()
+        when old != nothing
+            when contains(["uploading", "working"], old["phase"])
+                when now() < old["expires"]
+                    raise("Hay otro dictado en curso en este espacio.")
+        let j be {"id": token(), "mode": cfg["mode"], "phase": "uploading", "parts": [], "size": 0, "expires": now() + 90}
+        state_set(JOB_KEY, j)
+        give job_status(j)
+    let j be existing_job(id)
+    when action == "cancel"
+        when contains(["uploading", "working"], j["phase"])
+            state_set(JOB_KEY, {"id": id, "phase": "cancelled"})
+        give {"id": id, "phase": "cancelled"}
+    when action == "complete"
+        when j["phase"] == "working"
+            state_set(JOB_KEY, b)
+        give true
+    when j["phase"] != "uploading" or now() >= j["expires"]
+        raise("La carga de esta grabación ya terminó.")
+    let chunk be b["audio"]
+    let size be length(chunk)
+    when size == 0 or size > CHUNK_CHARS or j["size"] + size > MAX_ENCODED or (not b["final"] and size != CHUNK_CHARS)
+        raise("El fragmento de audio no tiene un tamaño válido.")
+    when b["index"] != length(j["parts"])
+        raise("El fragmento de audio está fuera de orden.")
+    set j["size"] to j["size"] + size
+    set j["parts"] to append(j["parts"], chunk)
+    set j["expires"] to now() + 90
+    when b["final"]
+        let audio be join(j["parts"], "")
+        set j["parts"] to []
+        set j["phase"] to "working"
+        set j["expires"] to now() + 200
+        state_set(JOB_KEY, j)
+        try
+            spawn DictationWorker with job_id = id, audio = audio, mode = j["mode"]
+        recover err
+            state_set(JOB_KEY, {"id": id, "phase": "error", "error": "No se pudo iniciar el dictado."})
+            raise("No se pudo iniciar el dictado.")
+    otherwise
+        state_set(JOB_KEY, j)
+    give job_status(j)
+
+export task change_job(action, id, b)
+    require time
+    let key be JOB_KEY + ":lock"
+    while state_incr(key, 1) != 1
+        state_incr(key, -1)
+        sleep(0.01)
+    let result be nothing
+    let failure be nothing
+    try
+        set result to update_job(action, id, b)
+    recover err
+        set failure to err
+    state_incr(key, -1)
+    when failure != nothing
+        raise(text(failure))
+    give result
+
+export task work(id, audio, mode)
+    when cancelled(id)
+        give false
+    let result be nothing
+    try
+        let transcript be transcribe(audio, mode, id)
+        set result to {"id": id, "phase": "done", "text": transcript}
+    recover err
+        set result to {"id": id, "phase": "error", "error": text(err)}
+    when not cancelled(id)
+        try
+            change_job("complete", id, result)
+        recover err
+            give false
+    give true
+
+agent DictationWorker
+    require exec
+    require time
+    require random
+    require net
+    require net("0.0.0.0/0")
+    require net("::/0")
+    require env("LAMPSON_*")
+    require file(".lampson")
+    require file(".lampson/**")
+    require file.read(".lampson/global")
+    require file.read(".lampson/global/**")
+    lampson_dictation_worker(job_id, audio, mode)

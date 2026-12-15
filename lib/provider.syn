@@ -139,7 +139,7 @@ export task normalize_model(name, model)
 
 -- Modelos que la API declara disponibles (GET {base_url}/models, ambos wires) → [ids] o error legible.
 -- Se usa en `/model` sin argumentos y en la ventana de modelo de la web, para no tipear nombres a ciegas.
-export task list_models(cfg)
+export task list_models(cfg, timeout = nothing)
     require net
     require net("0.0.0.0/0")
     require net("::/0")
@@ -147,7 +147,8 @@ export task list_models(cfg)
     let headers be {"Authorization": bearer(cfg["key"])}
     when cfg["wire"] == "anthropic"
         set headers to {"x-api-key": cfg["key"], "anthropic-version": ANTHROPIC_VERSION}
-    let r be http_get(strip_slash(cfg["base_url"]) + "/models", headers)
+    let url be strip_slash(cfg["base_url"]) + "/models"
+    let r be when timeout == nothing then http_get(url, headers) otherwise http_get(url, headers, timeout = timeout)
     when r["status"] != 200
         give {"models": [], "error": "http " + text(r["status"]) + ": " + slice(text(r["body"]), 0, 200)}
     let doc be json_decode(r["body"])

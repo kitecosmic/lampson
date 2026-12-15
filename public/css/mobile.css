@@ -49,6 +49,11 @@
   .crow { flex:none; margin:0; }
   .crow .keys, .crow .tools { display:none; }
   #send { width:44px; height:40px; font-size:17px; }
+  #dictate { width:40px; height:40px; }
+  .dictation-tape { gap:7px; padding-right:5px; }
+  .dictation-tape button { min-height:36px; padding-inline:6px; }
+  .dictation-signal { grid-template-columns:minmax(0,1fr); gap:0; }
+  #dictationWave { height:14px; }
   #stop { height:40px; }
   /* chips: UNA fila que se desliza de costado (en 4 renglones le comían medio chat) */
   .mchips { display:flex; flex-wrap:nowrap; gap:6px; margin:0 -10px 8px; padding:0 10px; overflow-x:auto; scrollbar-width:none; }

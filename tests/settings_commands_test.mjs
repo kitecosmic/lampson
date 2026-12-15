@@ -16,6 +16,9 @@ try {
   const page = await browser.newPage({ viewport: { width: 1100, height: 850 } });
   const errors = []; page.on('pageerror', e => errors.push(e.message));
   const values = { compact_at: '', context_window: '', computer_grant_profile: '0' };
+  const dictation = { mode: 'off', openai_model: 'gpt-transcribe', local_model: '', parakeet_model: '', has_key: false, host_os: 'linux' };
+  let lastDictationSave = {};
+  let offeredModels = ['gpt-transcribe'];
   await page.route('http://lampson.test/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<meta charset="utf-8"><button id="cfgBtn">Configuración</button><button id="model">Modelo</button><div id="log"></div><form id="f" style="position:absolute;bottom:20px;width:90%"><div class="composer"><div id="chatCommands" class="chat-commands" hidden></div><textarea id="in" aria-controls="chatCommands"></textarea><button id="stop" type="button">Detener</button></div></form>' });
@@ -24,6 +27,18 @@ try {
       return route.fulfill({ json: { ok: true, values, context: { threshold: Math.min(Number(values.compact_at || 841808), 841808), detected_window: 1000000, detected_limit: 1000000, output_tokens: 8192, source: 'api', model: 'context-large' } } });
     }
     if (path === '/api/computer') return route.fulfill({ json: { status: {} } });
+    if (path === '/api/dictation') {
+      if (route.request().method() === 'GET') return route.fulfill({ json: dictation });
+      const body = route.request().postDataJSON();
+      lastDictationSave = body;
+      dictation.mode = body.mode;
+      if (body.local_model) dictation.local_model = body.local_model;
+      if (body.parakeet_model) dictation.parakeet_model = body.parakeet_model;
+      if (body.key) dictation.has_key = true;
+      if (body.openai_model) dictation.openai_model = body.openai_model;
+      if (body.mode === 'openai') dictation.models = offeredModels;
+      return route.fulfill({ json: { ok: true, status: dictation } });
+    }
     return route.fulfill({ path: join(root, path), contentType: path.endsWith('.css') ? 'text/css' : 'text/javascript' });
   });
   await page.goto('http://lampson.test/');
@@ -35,7 +50,9 @@ try {
     window.newConversation = () => newCalls++;
     window.loadSched = window.loadApprovals = () => {};
     window.add = (kind, text) => { const el = document.createElement('div'); el.innerHTML = text; document.querySelector('#log').append(el); return el; };
-    window.api = async (url, body) => ({ ok: true, data: await (await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json() });
+    window.api = async (url, body) => ({ ok: true, data: await (await fetch(url, body === undefined ? undefined : {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+    })).json() });
   });
   await page.addScriptTag({ url: 'http://lampson.test/js/commands.js' });
   await page.locator('#in').fill('/');
@@ -52,7 +69,7 @@ try {
   check((await page.locator('[data-context-label]').innerText()).includes('sin guardar'), 'selection updates a clearly marked unsaved preview');
   check((await page.locator('[data-context-threshold]').innerText()).replace(/\D/g, '') === '400000', 'preview reflects the selected threshold before saving');
   await page.locator('[data-save]').click();
-  await page.waitForFunction(() => document.querySelector('[data-context-threshold]').textContent.replace(/\D/g, '') === '400000');
+  await page.waitForFunction(() => !document.querySelector('[data-context-label]').textContent.includes('sin guardar'));
   check(values.compact_at === '400000', 'settings save sends the selected threshold');
   check(!(await page.locator('[data-context-label]').innerText()).includes('sin guardar'), 'successful save clears the pending label');
   await page.locator('select[name="compact_at"]').selectOption('1000000');
@@ -79,6 +96,46 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({ path: join(artifacts, 'browser-mobile.png') });
   check(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'browser choices fit a narrow viewport');
+  await page.evaluate(() => openCfg('dictation'));
+  const saveDictation = page.locator('[data-save-dictation]');
+  await page.waitForFunction(() => document.querySelector('[data-save-dictation]')?.disabled === false);
+  await page.locator('[name="dictation_mode"]').selectOption('whisper');
+  check(await page.locator('[name="dictation_key"]').isHidden(), 'a local model does not ask for a remote key');
+  check(await page.locator('[data-whisper-downloads] a:visible').count() === 6, 'Linux Whisper settings link to the executable, source and model choices');
+  check(await page.locator('[data-whisper-downloads] summary').isVisible(), 'model sizes are available while configuring Whisper');
+  check(await page.locator('[data-whisper-downloads] [data-dictation-host="windows"]').isHidden(), 'Windows instructions stay hidden when the server is Linux');
+  await page.locator('[name="dictation_local_model"]').fill('C:/models/ggml-small.bin');
+  await saveDictation.click();
+  await page.waitForFunction(() => document.querySelector('[data-save-dictation]')?.parentElement.textContent.includes('guardado'));
+  check(dictation.local_model === 'C:/models/ggml-small.bin', 'saving dictation keeps the selected local path');
+  await page.locator('[name="dictation_mode"]').selectOption('parakeet');
+  check(await page.locator('[data-parakeet-downloads] a').first().isVisible(), 'Parakeet offers its own model download');
+  check(await page.locator('[name="dictation_local_model"]').isHidden(), 'the Whisper path stays separate');
+  await page.locator('[name="dictation_parakeet_model"]').fill('/models/parakeet-q4.bin');
+  await saveDictation.click();
+  await page.waitForFunction(() => document.querySelector('[data-save-dictation]')?.parentElement.textContent.includes('guardado'));
+  check(lastDictationSave.parakeet_model === '/models/parakeet-q4.bin' && !('local_model' in lastDictationSave), 'Parakeet saves independently');
+  await page.locator('[name="dictation_mode"]').selectOption('openai');
+  check(await page.locator('[name="dictation_openai_model"]').isHidden(), 'OpenAI requires only a key before model discovery');
+  await page.locator('[name="dictation_key"]').fill('fixture-key');
+  await saveDictation.click();
+  await page.waitForFunction(() => document.querySelector('[data-save-dictation]')?.parentElement.textContent.includes('guardado'));
+  check(await page.locator('[name="dictation_openai_model"]').isHidden(), 'a single available model is selected automatically');
+  offeredModels = ['gpt-transcribe', 'whisper-1'];
+  await saveDictation.click();
+  await page.locator('[name="dictation_openai_model"]').waitFor();
+  check(dictation.has_key && !('openai_model' in lastDictationSave), 'OpenAI setup saves a key without asking for a model');
+  check(await page.locator('[name="dictation_openai_model"]').inputValue() === 'gpt-transcribe', 'the selected model comes from the provider');
+  await page.locator('[name="dictation_openai_model"]').selectOption('whisper-1');
+  await saveDictation.click();
+  await page.waitForFunction(() => document.querySelector('[data-save-dictation]')?.parentElement.textContent.includes('guardado'));
+  check(lastDictationSave.openai_model === 'whisper-1' && !('key' in lastDictationSave), 'changing models preserves the saved key');
+  dictation.host_os = 'macos';
+  await page.evaluate(() => openCfg('dictation'));
+  await page.waitForFunction(() => document.querySelector('[data-save-dictation]')?.disabled === false);
+  await page.locator('[name="dictation_mode"]').selectOption('whisper');
+  check(await page.locator('[data-whisper-downloads] [data-dictation-host="macos"]').isVisible(), 'macOS servers show Homebrew instructions');
+  check(await page.locator('[data-whisper-downloads] [data-dictation-host="linux"]').isHidden(), 'Linux instructions stay hidden on macOS');
   check(errors.length === 0, 'no browser runtime errors: ' + errors.join('; '));
   console.log(`settings_commands_test: ${checks} checks passed; screenshots: ${artifacts}`);
 } finally { await browser.close(); }

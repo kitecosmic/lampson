@@ -556,6 +556,34 @@ set of operations — no raw JSON-RPC). Config:
   transiently (`didOpen` → request → `didClose`), positions are 1-based like the editor. Read-only: allowed
   in every mode and profile. Test: `lsp_test.syn` against `tests/mock_lsp.js`.
 
+### Audio dictation
+
+Click the **microphone** in the web composer. The waveform follows the microphone level
+and the counter shows the time recorded. Record for up to one minute and click **Transcribir**.
+Lampson processes the recording in the background and appends the text to your draft.
+Microphone access requires HTTPS or localhost.
+
+Choose the transcriber in **Settings → Dictado**. OpenAI uses a separate API key
+and sends the recording to its transcription API. Lampson selects a dictation model
+and offers a selector when the key has access to several compatible models.
+Whisper local runs on the Lampson
+host with an installed `whisper-cli` and the path to a downloaded Whisper model file.
+The Dictado panel links to the [whisper.cpp releases](https://github.com/ggml-org/whisper.cpp/releases)
+and the [multilingual model downloads](https://huggingface.co/ggerganov/whisper.cpp/tree/main).
+Small Q5 is a 190 MB starting point. Large v3 Turbo Q5 is 574 MB and Large v3 is 3.1 GB.
+On Windows, extract the entire executable archive for the host architecture. On macOS,
+use `brew install whisper.cpp`. On Linux, use the matching Ubuntu package, Homebrew
+or the upstream build instructions. Add the executable to the server's PATH, or set
+`LAMPSON_WHISPER_CLI` to its full path in `.env`.
+**NVIDIA Parakeet TDT v3 Q4** is another local option for multilingual dictation.
+Download the [356 MB model](https://huggingface.co/ggml-org/parakeet-GGUF/blob/main/ggml-parakeet-tdt-0.6b-v3-q4_0.bin)
+and configure the path separately from Whisper. It uses `parakeet-cli` from whisper.cpp.
+Set `LAMPSON_PARAKEET_CLI` if the executable is outside PATH. Local engines use the
+acceleration supported by the installed build and available hardware.
+The local recording and transcript files are removed after the transcription.
+`LAMPSON_DICTATION_OPENAI_KEY` can supply the remote key without storing it in the web settings.
+`LAMPSON_DICTATION_OPENAI_URL` optionally selects an OpenAI-compatible transcription endpoint.
+
 ### Plugins (your own tools)
 
 `lib/plugins.syn`. Synsema has no dynamic `use` (on purpose: no supply chain inside the process), so a plugin
